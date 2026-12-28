@@ -284,11 +284,16 @@ function renderReview() {
   const grouped = new Map();
   for (const moment of moments) {
     if (!grouped.has(moment.turn)) grouped.set(moment.turn, []);
-    grouped.get(moment.turn).push(moment.text);
+    grouped.get(moment.turn).push(moment);
   }
   const rows = [...grouped].map(([turn, lines]) => {
     const row = element('li');
-    const detail = element('span', '', lines.join(' '));
+    const detail = element('span', '', lines.map(line => line.text).join(' '));
+    for (const line of lines.filter(line => line.alternative)) {
+      const option = element('span', 'review-alternative', line.alternative);
+      option.prepend(element('strong', '', 'Possible sequence · '));
+      detail.append(option);
+    }
     if (gameShape.tier === 'controlled' && turn === analysis.defense?.turn) {
       detail.prepend(element('strong', '', 'Life as a resource · '));
     }
@@ -298,9 +303,11 @@ function renderReview() {
   byId('review-moments').hidden = !rows.length;
   const more = byId('review-more-moments');
   more.hidden = rows.length <= 6;
-  // Keep the ending visible even in a long game.
-  byId('review-moment-list').replaceChildren(...(more.hidden ? rows : rows.slice(-4)));
-  byId('review-moment-extra').replaceChildren(...(more.hidden ? [] : rows.slice(0, -4)));
+  // Keep the ending and any supported alternative visible together.
+  const firstOption = [...grouped.values()].findIndex(lines => lines.some(line => line.alternative));
+  const visible = (_, index) => more.hidden || index >= rows.length - 4 || index === firstOption;
+  byId('review-moment-list').replaceChildren(...rows.filter(visible));
+  byId('review-moment-extra').replaceChildren(...rows.filter((row, i) => !visible(row, i)));
   const variance = analysis.variance || {};
   const varianceLevel = String(variance.level || 'LOW').toLowerCase();
   setText('review-variance-title', variance.headline || 'Collecting mana evidence');

@@ -1,5 +1,7 @@
 'use strict';
 
+const { ShortfallEvidence } = require('./review-shortfall.cjs');
+
 const has = (a, kind) => [a.type].flat().includes('AnnotationType_' + kind);
 const named = card => card?.name && !/^(Unknown card|Arena card \d+)$/.test(card.name);
 const creature = card => named(card) && /\bCreature\b/i.test(card.typeLine);
@@ -20,6 +22,8 @@ class ReviewEvidence {
     this.activations = new Map();
     this.roles = new Map();
     this.recovered = new Map();
+    this.attachments = new Map();
+    this.shortfalls = new ShortfallEvidence();
   }
 
   // Arena supplies the legal attacker list for each potential blocker.
@@ -86,8 +90,14 @@ class ReviewEvidence {
       if (this.targets.has(id)) retired.push(this.targets.get(id));
       this.targets.delete(id);
     }
-    if (update.type === 'GameStateType_Full') this.targets.clear();
+    if (update.type === 'GameStateType_Full') {
+      this.targets.clear();
+      this.attachments.clear();
+    }
     for (const a of update.persistentAnnotations || []) {
+      if (has(a, 'Attachment') && a.id != null && a.affectedIds?.length === 1) {
+        this.attachments.set(a.id, { aura: Number(a.affectorId), host: Number(a.affectedIds[0]) });
+      }
       if (has(a, 'TargetSpec') && a.id != null) {
         this.targets.set(a.id, { spell: Number(a.affectorId), ids: (a.affectedIds || []).map(Number) });
       }
@@ -102,6 +112,8 @@ class ReviewEvidence {
       });
     };
     this.captureSpellSupport(update, state, { own, parent, card, number, zone, priorIds, record });
+    this.shortfalls.capture(update, state, { battlefield, priorIds, parent, card, number, category, zone,
+      triggers: this.triggers, record });
     // Only confirmed assignments count. A tentative block can be undone
     // and an attacker may still deal damage through a block.
     if (state.turn.step === 'Declare blockers' && state.turn.activeSeatId === 3 - seat) {
@@ -136,6 +148,12 @@ class ReviewEvidence {
       const move = category(a);
       for (const id of (a.affectedIds || []).map(Number)) {
         const previous = priorIds.get(id);
+        const caster = Number(a.affectorId);
+        if (move === 'Countered' && from === 'ZoneType_Stack' && to && to !== from &&
+            resolvedTargets(caster).includes(previous) &&
+            annotations.some(x => has(x, 'ResolutionStart') && x.affectorId === caster)) {
+          record('counter', own(caster), opposingSpell(previous));
+        }
         // Only the local hand and public lands supply mana evidence. A
         // transfer into hand isn't necessarily a draw (e.g. recursion).
         if (to === 'ZoneType_Hand' && own(id)) {
@@ -149,6 +167,19 @@ class ReviewEvidence {
           // object in the opponent's hand.
           const victim = state.battlefield.find(c => c.instanceId === previous);
           const spell = Number(a.affectorId);
+          if (creature(victim) && victim.controllerSeatId === seat && victim.ownerSeatId === seat &&
+              own(id)?.stableId === victim.stableId && resolvedTargets(spell).includes(previous)) {
+            for (const [key, attachment] of this.attachments) {
+              if (attachment.host !== previous || !update.diffDeletedPersistentAnnotationIds?.includes(key)) continue;
+              const aura = state.battlefield.find(c => c.instanceId === attachment.aura && c.controllerSeatId === 3 - seat);
+              if (!named(aura) || !/\bAura\b/.test(aura.typeLine)) continue;
+              if (annotations.some(x => has(x, 'ZoneTransfer') && category(x) === 'SBA_UnattachedAura' &&
+                  zone(number(x, 'zone_src')) === 'ZoneType_Battlefield' && zone(number(x, 'zone_dest')) === 'ZoneType_Graveyard' &&
+                  x.affectedIds?.some(next => priorIds.get(next) === aura.instanceId))) {
+                record('auraReturn', own(spell), victim, { aura: compact(aura), handId: id });
+              }
+            }
+          }
           if (creature(victim) && victim.controllerSeatId === 3 - seat && victim.ownerSeatId === 3 - seat
               && resolvedTargets(spell).includes(previous)) {
             if (victim.objectType === 'GameObjectType_Card') record('bounce', origin(spell), victim);
@@ -202,6 +233,7 @@ class ReviewEvidence {
           record('toHand', source, target);
         }
         if (move === 'CastSpell' && from === 'ZoneType_Hand' && to === 'ZoneType_Stack') {
+          this.shortfalls.cast(state, update, previous, id);
           const selection = this.selected.get(previous);
           if (selection) record('selectionCast', selection.source, target, { handId: previous, selectedTurn: selection.turn });
         }
@@ -224,6 +256,8 @@ class ReviewEvidence {
         }
       }
     }
+
+    for (const id of update.diffDeletedPersistentAnnotationIds || []) this.attachments.delete(id);
 
     // Both public creatures must exchange damage and die in this combat
     // update. A block or a trip to the graveyard alone isn't a trade.
@@ -263,6 +297,10 @@ class ReviewEvidence {
           && x.affectedIds?.some(id => priorIds.get(id) === victimId));
         if (lethal && from === resolving && victim.controllerSeatId === 3 - seat) {
           record('answer', own(resolving), victim, { move: 'Damage', amount, pending: pendingTarget(victimId) });
+        }
+        if (!lethal && from === resolving && victim.controllerSeatId === 3 - seat &&
+            state.stack.some(c => c.instanceId === from && c.controllerSeatId === seat && /\b(Instant|Sorcery)\b/.test(c.typeLine))) {
+          this.shortfalls.hit(update, turn, own(from), victim, amount);
         }
         if (!deaths.has(victimId)) continue;
         const targetedDealer = targets.includes(from) && creature(dealer);

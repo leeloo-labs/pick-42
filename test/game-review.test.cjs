@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 11);
+  assert.equal(review.captureVersion, 12);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1743,4 +1743,87 @@ test('graveyard recovery follows the exact copy through the library, draw and su
   assert.doesNotMatch(replay(s => { s[3].annotations = move('CastSpell', 1, 55, 56, 12, 10); }), /and cast it/);
   assert.doesNotMatch(replay(s => { s[2].annotations = move('Draw', 0, 57, 54, 14, 12); }), /drew that copy/);
   assert.doesNotMatch(replay(s => { s[0].persistentAnnotations = []; }), /Recovery returned/);
+});
+
+function sequencingReplay(edit) {
+  return supportReplay(edit, require('../fixtures/review-spell-order.cjs')).postGame;
+}
+
+test('shortfall follows the surviving target and exact Food activation with an affordable alternative', () => {
+  const { highlights, contributions, turningPoint } = sequencingReplay();
+  const play = highlights.find(h => h.turn === 4);
+  assert.match(play.text, /Firebolt dealt 4.*Puff.*5 toughness.*Counter.*Bounce.*Puff dealt 4.*Food.*3 life/);
+  assert.match(play.alternative, /Island.*6 mana.*Song of Totentanz.*X = 2.*Firebolt.*5.*3 Rats/);
+  assert.equal(turningPoint.detected, false);
+  assert.deepEqual(contributions.lvp, []);
+  assert.equal(contributions.damage.find(c => c.name === 'Frantic Firebolt').label, '4 DAMAGE');
+});
+
+test('a lethal follow-up, missing target or missing damage mark suppresses a shortfall', () => {
+  const { zone, move } = require('../fixtures/review-support.cjs');
+  for (const edit of [
+    s => { s[4].persistentAnnotations = []; },
+    s => { delete s[5].gameObjects[0].damage; },
+    s => { s[5].gameObjects[0].damage = 5; },
+    s => { s[5].annotations.push(...move('SBA_Damage', 0, 25, 52, 11, 15)); },
+    s => { s.splice(6, 0, { annotations: move('Destroy', 55, 25, 52, 11, 15) }); },
+    s => { s[6].zones = [zone(11, 26)]; }
+  ]) assert.equal(sequencingReplay(edit).highlights.some(h => h.turn === 4 && h.text.includes('survived')), false, String(edit));
+});
+
+test('sequencing uses only offered cards, eligible graveyard cards, legal land plays and distinct red mana', () => {
+  const play = edit => sequencingReplay(edit).highlights.find(h => h.turn === 4);
+  assert.match(play(s => { s[4].actions.shift(); }).alternative, /You had 5 mana.*X = 1/);
+  for (const edit of [
+    s => { s[4].actions.splice(1, 1); },
+    s => { s[4].actions[1].action.instanceId = 31; },
+    s => { s[4].actions[1].seatId = 2; },
+    s => { s[0].gameObjects[1].isTapped = s[0].gameObjects[2].isTapped = true; },
+    s => { s[0].gameObjects[1].grpId = s[0].gameObjects[2].grpId = 104; },
+    s => { s[3].zones[3].objectInstanceIds = [35]; },
+    s => { s[4].turnInfo = { turnNumber: 4, activePlayer: 2, phase: 'Phase_Main1' }; }
+  ]) assert.equal(play(edit).alternative, undefined);
+});
+
+test('Food and life gain require the corresponding trigger, sacrificed token and activation', () => {
+  const line = edit => sequencingReplay(edit).highlights.find(h => h.turn === 4).text;
+  assert.doesNotMatch(line(s => { s[6].persistentAnnotations = []; }), /Food/);
+  assert.doesNotMatch(line(s => { s[8].gameObjects[0].parentId = 99; }), /3 life/);
+  assert.doesNotMatch(line(s => { s[9].annotations[1].affectorId = 99; }), /3 life/);
+});
+
+test('counters and defensive returns require the exact stack target, attachment, draw and recast', () => {
+  const lines = edit => sequencingReplay(edit).highlights.map(h => h.text).join(' ');
+  assert.match(lines(), /Counter countered Savior.*Bounce returned Hero.*drew Song of Totentanz.*Wound.*recast Hero on turn 6/);
+  assert.doesNotMatch(lines(s => { s[0].persistentAnnotations.shift(); }), /countered/);
+  assert.doesNotMatch(lines(s => { s[1].annotations[2].details[0].valueString = ['Resolve']; }), /countered/);
+  assert.doesNotMatch(lines(s => { s[0].persistentAnnotations[1].affectedIds = [26]; }), /Wound/);
+  assert.doesNotMatch(lines(s => { s[3].annotations.pop(); }), /Wound/);
+  assert.doesNotMatch(lines(s => { s[3].annotations[4].affectorId = 99; }), /drew Song/);
+  assert.doesNotMatch(lines(s => { s[10].annotations = []; }), /recast/);
+});
+
+test('an unrelated burn spell gets a factual survival note without a Firebolt calculation', () => {
+  const fixture = structuredClone(require('../fixtures/review-spell-order.cjs'));
+  fixture.catalog[101] = { name: 'Burn', manaCost: '{2}{R}', typeLine: 'Sorcery' };
+  const play = supportReplay(undefined, fixture).postGame.highlights.find(h => h.turn === 4);
+  assert.match(play.text, /Burn dealt 4 to Puff, 1 short/);
+  assert.doesNotMatch(play.text, /graveyard/);
+  assert.equal(play.alternative, undefined);
+});
+
+test('the trade highlight requires both hits on the same blocking pair to name double strike', () => {
+  const { reviewHighlights } = require('../src/draft/review-highlights.cjs');
+  const source = { name: 'Giant', instanceId: 20 }, target = { name: 'Puff', instanceId: 25 };
+  const links = [
+    { kind: 'block', turn: 8, source, target, power: 4, toughness: 5, stateId: 33 },
+    { kind: 'doubleStrike', turn: 8, source: { name: 'Trick', instanceId: 26 }, target: source, stateId: 34 },
+    { kind: 'trade', turn: 8, source, target, stateId: 36 }
+  ];
+  const line = id => reviewHighlights({ status: 'complete', links, damageEvents: [
+    { turn: 8, sourceCard: source, step: 'First-strike damage', affectedIds: [id], stateId: 35, amount: 4 },
+    { turn: 8, sourceCard: source, step: 'Combat damage', affectedIds: [25], stateId: 36, amount: 4 }
+  ] }, 1, {}).map(h => h.text).join(' ');
+  assert.match(line(25), /Trick gave Giant double strike.*4 to Puff.*4 in regular combat/);
+  assert.doesNotMatch(line(27), /double strike/);
 });

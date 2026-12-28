@@ -9,7 +9,7 @@ const { winningFinish, reviewHighlights } = require('./review-highlights.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 11;
+const CAPTURE_VERSION = 12;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -542,6 +542,12 @@ function contributionAnalysis(review) {
       credit(source, 'LAND RECOVERY', `Recovered ${target.name} on turn ${turn}` + (played ? ', played that turn' : ''));
     }
     if (kind === 'bounce') credit(source, 'BOUNCE', `Returned ${target.name} to hand on turn ${turn}`);
+    if (kind === 'counter') credit(source, 'COUNTER', `Countered ${target.name} on turn ${turn}`);
+    if (kind === 'auraReturn') {
+      credit(source, 'BOUNCE', `Returned ${target.name} to hand and removed ${link.aura.name} on turn ${turn}`);
+      const draw = links.find(l => l.kind === 'draw' && l.source.instanceId === source.instanceId && l.stateId === link.stateId);
+      if (draw) credit(source, 'DRAW', 'Drew ' + draw.target.name);
+    }
     if (kind === 'tokenBounce') credit(source, 'TOKEN REMOVAL', 'Removed a ' + target.name + ' token on turn ' + turn);
     if (kind === 'answer' && link.pending) credit(source, 'RESPONSE', 'Removed ' + target.name + ' in response to ' + link.pending.name);
     if (kind === 'roleHit') credit(source, 'ROLE', '+1/+1 on ' + target.name + ' during combat on turn ' + turn);
@@ -1929,7 +1935,7 @@ class GameReviewTracker extends EventEmitter {
       else if (link.kind === 'land') record.landTurns.add(link.turn);
       else {
         const identity = [link.turn, link.kind, link.source.instanceId, link.target.instanceId,
-          link.landId, link.victim?.instanceId, link.dealer?.instanceId, link.step];
+          link.aura?.instanceId, link.landId, link.victim?.instanceId, link.dealer?.instanceId, link.step];
         record.links.set(identity.join('/'), link);
       }
     }

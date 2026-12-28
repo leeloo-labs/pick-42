@@ -132,7 +132,6 @@ function supportingPlays(links, damage, seat, add) {
       add(turn, source.name + ' returned ' + target.name + ' from your graveyard. You played it that turn.');
     }
     if (kind === 'bounce') add(turn, source.name + ' returned ' + target.name + ' to your opponent’s hand.');
-    if (kind === 'trade') add(turn, source.name + ' and ' + target.name + ' dealt damage to each other and both died.');
     if (kind === 'assistedDamage') {
       const hits = laterCombat(link, link.stateId);
       add(turn, 'As ' + source.name + ' resolved, ' + target.name + ' dealt ' + link.amount + ' damage to '
@@ -167,7 +166,7 @@ function supportingPlays(links, damage, seat, add) {
 
 // Match the selected card to its cast and token by zone IDs. Damage is
 // counted separately, so neither blocking nor finding a card adds damage.
-function defensivePlays(links, add) {
+function defensivePlays(links, damage, add) {
   const removals = new Map();
   for (const link of links) {
     const { turn, kind, source, target } = link;
@@ -180,7 +179,23 @@ function defensivePlays(links, add) {
       const token = links.find(l => l.kind === 'token' && l.target.instanceId === source.instanceId);
       const blocker = token ? token.source.name + '’s ' + source.name + ' token' : source.name;
       const stats = Number.isFinite(link.toughness) ? ' (' + link.power + '/' + link.toughness + ')' : '';
-      add(turn, blocker + ' blocked ' + target.name + stats + '.');
+      if (!links.some(l => l.kind === 'trade' && l.turn === turn && l.source.instanceId === source.instanceId &&
+          l.target.instanceId === target.instanceId)) add(turn, blocker + ' blocked ' + target.name + stats + '.');
+    }
+    if (kind === 'trade') {
+      const strike = links.find(l => l.kind === 'doubleStrike' && l.turn === turn &&
+        l.target.instanceId === source.instanceId && l.stateId < link.stateId);
+      const hits = strike && damage.filter(e => e.turn === turn && e.sourceCard?.instanceId === source.instanceId &&
+        e.affectedIds?.includes(target.instanceId) && e.stateId > strike.stateId && e.amount > 0);
+      const first = hits?.find(e => e.step === 'First-strike damage' && e.stateId < link.stateId);
+      const second = hits?.find(e => e.step === 'Combat damage' && e.stateId === link.stateId);
+      if (first && second) {
+        const blocked = links.some(l => l.kind === 'block' && l.turn === turn && l.source.instanceId === source.instanceId &&
+          l.target.instanceId === target.instanceId);
+        add(turn, strike.source.name + ' gave ' + source.name + ' double strike' + (blocked ? ' on the block' : '') +
+          '. It dealt ' + first.amount +
+          ' to ' + target.name + ' in first strike and ' + second.amount + ' in regular combat. Both creatures died.');
+      } else add(turn, source.name + ' and ' + target.name + ' dealt damage to each other and both died.');
     }
     if (kind === 'removal') {
       const key = [turn, source.instanceId, target.instanceId].join('/');
@@ -199,6 +214,33 @@ function defensivePlays(links, add) {
       add(turn, spell + (move === 'Destroy' ? ' destroyed ' : ' exiled ') + 'your ' + target.name + '.');
     }
   }
+}
+
+function shortfallPlay(link, review, seat, add) {
+  const { source, target, turn, amount, toughness, marked, counts, sequence } = link;
+  const lines = [source.name + ' dealt ' + amount + ' to ' + target.name +
+    (marked === amount ? ', ' + (toughness - marked) + ' short of its ' + toughness + ' toughness.' :
+      ' (' + marked + ' total damage against ' + toughness + ' toughness).') + ' It survived the turn.'];
+  if (counts?.length) lines.push('The spell counted ' + join(counts) + ' in your graveyard on top of its 2 base damage.');
+  const hits = (review.damageEvents || []).filter(e => e.turn > turn && e.sourceCard?.instanceId === target.instanceId
+    && hitsPlayer(e, seat) && dealtBy(e, 3 - seat));
+  if (hits.length) {
+    const first = hits[0];
+    const food = review.links.find(l => l.kind === 'createdFood' && l.source.instanceId === target.instanceId &&
+      l.turn === first.turn && l.stateId > first.stateId);
+    const gain = food && review.links.find(l => l.kind === 'foodGain' && l.source.instanceId === food.target.instanceId &&
+      l.stateId > food.stateId);
+    lines.push('On turn ' + first.turn + ', ' + target.name + ' dealt ' + total(hits.filter(e => e.turn === first.turn)) +
+      ' to you' + (food ? ' and created a Food' : '') + '.');
+    if (gain) lines.push('Your opponent sacrificed it for ' + gain.amount + ' life on turn ' + gain.turn + '.');
+  }
+  const moment = add(turn, lines.join(' '));
+  if (!sequence) return;
+  const { land, x, mana, rats } = sequence;
+  moment.alternative = (land ? 'Playing ' + land + ' first would leave ' : 'You had ') + mana +
+    ' mana for Song of Totentanz (X = ' + x + ') followed by ' + source.name +
+    '. If both resolved unchanged, Song in the graveyard would bring the damage to ' + (amount + 1) +
+    '.' + (rats ? ' You could attack with ' + rats + (rats === 1 ? ' Rat.' : ' Rats.') : '');
 }
 
 function interactionPlays(review, seat, defense, add) {
@@ -223,6 +265,16 @@ function interactionPlays(review, seat, defense, add) {
   }
   for (const link of links) {
     const { source, target, turn, kind } = link;
+    if (kind === 'shortfall') shortfallPlay(link, review, seat, add);
+    if (kind === 'counter') add(turn, source.name + ' countered ' + target.name + '.');
+    if (kind === 'auraReturn') {
+      const returned = links.find(l => l.kind === 'return' && l.source.instanceId === source.instanceId &&
+        l.target.instanceId === link.handId && l.stateId === link.stateId);
+      const recast = returned && casts.find(c => c.source.stableId === 'i:' + returned.target.stableId && c.stateId > link.stateId);
+      const draw = links.find(l => l.kind === 'draw' && l.source.instanceId === source.instanceId && l.stateId === link.stateId);
+      add(turn, source.name + ' returned ' + target.name + ' to your hand' + (draw ? ' and drew ' + draw.target.name : '') +
+        '. ' + link.aura.name + ' went to the graveyard.' + (recast ? ' You recast ' + target.name.split(',')[0] + ' on turn ' + recast.turn + '.' : ''));
+    }
     if (kind === 'answer') {
       const pending = link.pending;
       const response = pending ? (pending.onlyTarget
@@ -268,6 +320,7 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
     const moment = { turn, text };
     moments.push(moment);
     if (graveCastId) graveCasts.set(graveCastId, moment);
+    return moment;
   };
   const casts = links.filter(l => l.kind === 'cast');
   for (const link of links) {
@@ -280,6 +333,7 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
       }
     }
     if (kind === 'return' && !(finish?.spellId != null && finish.spellId === source.instanceId)
+        && !links.some(l => l.kind === 'auraReturn' && l.handId === target.instanceId)
         && casts.some(c => c.turn === turn && c.source.stableId === 'i:' + target.stableId
           && (link.stateId == null || c.stateId > link.stateId))) {
       const prior = casts.some(c => c.turn < turn && c.source.stableId === 'i:' + target.stableId);
@@ -292,7 +346,7 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
   }
   supportingPlays(links, damage, seat, add);
   interactionPlays(review, seat, defense, add);
-  defensivePlays(links, add);
+  defensivePlays(links, damage, add);
   const creators = new Map();
   for (const link of links.filter(l => l.kind === 'token')) {
     const key = [link.source.instanceId, link.target.name, link.turn].join('/');
