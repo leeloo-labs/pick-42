@@ -80,6 +80,7 @@ class DraftLogParser extends EventEmitter {
   #resetDraftState() {
     this.liveDraftId = null;
     this.processedPickRounds = new Set();
+    this.forcedPairs = new Map();
     this.state = {
       draftId: null,
       courseId: null,
@@ -111,6 +112,7 @@ class DraftLogParser extends EventEmitter {
       ...this.state,
       pack: this.state.packCardIds.map((id) => this.#card(id)),
       pool: this.state.pickedCardIds.map((id) => this.#card(id)),
+      forcedPairs: Object.fromEntries(this.forcedPairs),
       arenaDeck: {
         mainDeck: this.state.arenaMainDeck.map((entry) => ({ ...this.#card(entry.cardId), quantity: entry.quantity })),
         sideboard: this.state.arenaSideboard.map((entry) => ({ ...this.#card(entry.cardId), quantity: entry.quantity }))
@@ -267,6 +269,12 @@ class DraftLogParser extends EventEmitter {
         : null;
       if (roundKey && this.processedPickRounds.has(roundKey)) return;
       if (roundKey) this.processedPickRounds.add(roundKey);
+      // A short or resumed log need not start at pick one. Only mark a
+      // compulsory pair when we saw both the pack and its matching pick.
+      if (this.state.format === 'Pick Two Draft' && this.state.packCardIds.length === 2
+          && selected.length === 2 && [...selected].sort().join() === [...this.state.packCardIds].sort().join()) {
+        this.forcedPairs.set(this.state.packNumber, [...selected]);
+      }
       let changed = false;
       for (const pickedId of selected) {
         // Round-keyed picks may legitimately add a second copy of an already-picked card;

@@ -954,7 +954,7 @@
             "packIndex": 0,
             "contextualRank": 3,
             "rawRank": 1,
-            "score": 29.9,
+            "score": 24.9,
             "dataScore": 61.8,
             "coverage": 1,
             "confidence": 89,
@@ -963,7 +963,7 @@
               "duplicate": -25,
               "color": 0,
               "flexibility": 0,
-              "curve": -7,
+              "curve": -12,
               "signal": 0,
               "synergy": 0,
               "interaction": 0,
@@ -980,7 +980,7 @@
             "reasons": [
               "-25 duplicate: copy 4 of a 5-mana draw spell · 3 already available",
               "17L 58% GIH",
-              "-7 curve · 3 multi-card draw spells already available",
+              "-12 curve · 3 multi-card draw spells already available",
               "+0.8 Contextual: card advantage and inevitability",
               "Only one source matched"
             ]

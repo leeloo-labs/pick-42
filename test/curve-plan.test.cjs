@@ -118,3 +118,14 @@ test('deck selection fills the high end and trims costly draw before comparable 
   assert.equal(build.mainDeck.find(c => c.name === court.name).quantity, 2);
   assert.match(build.cuts.find(c => c.name === court.name).reasons.join(), /copy 3/);
 });
+
+test('modal token and draw spells share costly slots, while ordinary looting stays separate', () => {
+  const make = byName.get('Make It So');
+  const cloak = byName.get('Cloak and Phaser');
+  const loot = { typeLine: 'Sorcery', manaCost: '{3}{R}', rulesText: 'Draw two cards, then discard a card.' };
+  const profile = curveProfile([make, cloak, loot, study]);
+  assert.equal(profile.draw, 3);
+  assert.equal(profile.costlyDraw, 2);
+  assert.ok(curvePressure(make, profile, 58).score < curvePressure(study, profile, 58).score);
+  assert.ok(duplicateAdjustment(make, [make, make]).score < duplicateAdjustment(make, [make]).score);
+});

@@ -346,6 +346,7 @@ button { color: inherit; }
 #pair-board p { margin: 5px 0 0; font-size: 14px; }
 .pair-heading, .pair-choice { display: flex; align-items: center; gap: 6px; }
 .pair-heading { justify-content: space-between; color: var(--quiet); font-size: 12px; margin-bottom: 6px; }
+.passed-offers { margin-bottom: 6px; font-size: 12px; color: var(--quiet); cursor: help; }
 .pair-heading strong { color: var(--violet); font-size: 14px; }
 .pair-option { display: grid; grid-template-columns: 49px minmax(0,1fr) 12px minmax(0,1fr); gap: 1px 6px; align-items: center; padding: 5px; border-top: 1px solid var(--line); }
 .pair-option.best-pair { border: 1px solid rgba(112,84,179,.3); border-radius: 8px; background: rgba(112,84,179,.09); }

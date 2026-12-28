@@ -100,3 +100,45 @@ test('Pick Two compares complete builds, explains risky mana and respects a no-s
   const locked = buildLimitedDecks({ ...args, preferredLane: { status: 'locked', mode: 'lock-no-splash', colors: ['U','R'] } });
   assert.ok(locked.every(build => !build.splashColors.length));
 });
+
+test('compulsory cards remain playable without moving the lane or accelerating trophy influence', () => {
+  const pool = [officer, officer, aura, aura];
+  const forced = Array(4).fill({ ...maco, forcedPick: true });
+  const lane = inferDraftLane({ ...draft, pool: [...pool, ...forced] });
+  assert.deepEqual(lane.evidence.colorDepth, inferDraftLane({ ...draft, pool }).evidence.colorDepth);
+  assert.equal(lane.evidence.forcedCards, 4);
+  assert.equal(lane.evidence.trophyWeight, 0);
+  assert.equal(inferDraftLane({ ...draft, pool: Array(14).fill(officer) }).evidence.trophyWeight, 0.5);
+  assert.ok(pack([maco, spock, aura], [55, 55, 55], { pool: forced }).recommendations
+    .find(c => c.name === maco.name).adjustments.duplicate < 0);
+});
+
+test('artifact creature bonuses work both ways without counting ordinary artifacts', () => {
+  const unit = catalog.get('Organic Avulsion Unit'), drone = catalog.get('Assault Drone');
+  const equipment = catalog.get("Bat'leth"), ship = catalog.get('Suurok-Class Science Vessel');
+  assert.equal(analyzePoolSynergy(unit, [equipment, ship]).score, 0);
+  assert.ok(analyzePoolSynergy(unit, [drone, drone]).reasons.some(r => /2 other artifact creature/.test(r.detail)));
+  assert.ok(analyzePoolSynergy(catalog.get('Data, New Life'), [unit]).score > 0);
+  assert.ok(analyzePoolSynergy({ rulesText: 'Create a 1/1 artifact creature token.' }, [drone]).score > 0);
+});
+
+test('a crowded Dimir pool uses its Borg package and limits expensive card draw', () => {
+  // Public card identities only. Exercise the bundled, single-source path.
+  const ids = [106758,106732,106720,106678,106702,106748,106701,106703,106721,106660,106626,106707,106632,106901,
+    106648,106760,106714,106794,106629,106643,106648,106669,106669,106671,106637,106661,106698,106586,
+    106682,106684,106643,106696,106691,106694,106703,106648,106858,106628,106672,106846,106637,106899];
+  const cards = library.catalog();
+  const pool = ids.map((id, i) => ({ ...cards[id], forcedPick: i % 14 >= 12 }));
+  const args = { ...draft, packNumber: 3, pickNumber: 7, pool, seventeenLands: library.profile('trk').slots['pick-two'].data };
+  const lane = inferDraftLane(args);
+  assert.equal(lane.label, 'Dimir');
+  const deck = buildLimitedDecks({ ...args, preferredLane: lane }).find(d => d.name === 'Dimir');
+  assert.equal(deck.summary.total, 40);
+  assert.match(deck.gamePlan, /Artifact creatures/);
+  const copies = name => deck.mainDeck.find(c => c.name === name)?.quantity || 0;
+  assert.equal(copies('Assault Drone'), 2);
+  assert.equal(copies('Organic Avulsion Unit'), 1);
+  assert.ok(copies('Make It So') >= 1 && copies('Make It So') <= 2);
+  assert.equal(copies('Cloak and Phaser'), 0);
+  assert.match(deck.cuts.find(c => c.name === 'Cloak and Phaser').reasons.join(), /7 mana with 2 projected land names/);
+});

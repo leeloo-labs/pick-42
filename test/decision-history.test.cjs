@@ -61,3 +61,26 @@ test('late storage hydration preserves newer decisions captured during startup',
   current.hydrate(saved);
   assert.deepEqual(current.list()[0].recommended, ['Card 2']);
 });
+
+test('Pick Two distinguishes forced copies from choices and shows only earlier, rated passes', () => {
+  const history = createDecisionHistory();
+  const state = snapshot({ format: 'Pick Two Draft', pickCount: 2, pickNumber: 7 });
+  const offer = { ...card(3), manaCost: '{U}', dataScore: 58 };
+  const pack = [1,2,3,4].map(card);
+  const recommendations = [offer, { ...offer, manaCost: '{R}', dataScore: 54 },
+    { ...offer, manaCost: '{W/U}' }, { ...offer, typeLine: 'Land', manaCost: '{G}' }];
+  for (const pickNumber of [1,3,4,5,6]) {
+    history.capture({ ...state, pickNumber, pack, recommendations, gate: { ready: pickNumber !== 4 } });
+  }
+  history.capture(state);
+  history.observePool({ ...state, pool: state.pack }, false, state);
+  const next = { ...state, packNumber: 2, pickNumber: 1, pool: [card(2), card(1), card(1)] };
+  const read = history.pickTwoRead(next);
+  assert.equal(read.pool.length, 3);
+  assert.equal(read.pool.filter(c => c.forcedPick).length, 2);
+  assert.ok(next.pool.every(c => !c.forcedPick));
+  assert.deepEqual(read.offers.map(o => [o.color, o.pick]), [['U',3], ['U',5], ['U',6]]);
+  assert.equal(history.pickTwoRead({ ...state, pickNumber: 3 }).offers.length, 0);
+  assert.equal(history.pickTwoRead(next, false, new Set(['card 3'])).offers.length, 0);
+  assert.deepEqual(history.pickTwoRead({ ...next, draftId: 'different' }), { pool: next.pool, offers: [] });
+});

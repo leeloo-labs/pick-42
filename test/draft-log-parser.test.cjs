@@ -305,3 +305,20 @@ test('recognizes Traditional Sealed separately and clears an old pool for an uno
     assert.equal(state.packNumber, null);
   }
 });
+
+test('only a matching two-card pack records a forced Pick Two selection', () => {
+  const parser = new DraftLogParser({ catalog });
+  const pack = (SelfPick, PackCards) => parser.feed(JSON.stringify({
+    EventName: 'PickTwoDraft_HOB_20260811', DraftId: 'session', SelfPack: 1, SelfPick, PackCards
+  }));
+  const pick = (Pick, GrpIds) => parser.feed(JSON.stringify({ DraftId: 'session', Pack: 1, Pick, GrpIds }));
+  pack(6, [103382, 103444, 103385, 103397]);
+  pick(6, [103382, 103444]);
+  assert.deepEqual(parser.snapshot().forcedPairs, {});
+  pack(7, [103382, 103385]);
+  pick(7, [103385, 103382]);
+  assert.deepEqual(parser.snapshot().forcedPairs, { 1: [103385, 103382] });
+  assert.equal(parser.snapshot().pool.length, 4);
+  parser.feed(JSON.stringify({ DraftId: 'next', PackCards: [103382, 103444] }));
+  assert.deepEqual(parser.snapshot().forcedPairs, {});
+});

@@ -38,6 +38,7 @@ function planRoles(card, setCode, payable) {
 // never an extra spell slot, and a payoff cannot provide its own support.
 function planCounts(cards) {
   const counts = { noncreature: 0, noncreaturePayoff: 0, spell: 0, adventure: 0, playableAdventure: 0, spellPayoff: 0, bigSpellPayoff: 0, bigSpell: 0, earlyAttacker: 0,
+    artifactBody: 0, artifactPayoff: 0, fourPlus: 0,
     outlet: 0, temporaryTheft: 0, celebration: 0, multiplePermanents: 0 };
   for (const { roles } of cards) {
     for (const key of Object.keys(counts)) if (roles[key]) counts[key]++;
@@ -50,6 +51,9 @@ function supportsSpells(counts) {
 }
 
 function describePlan(counts) {
+  if (counts.artifactBody >= 6 && counts.artifactPayoff >= 2) {
+    return 'Artifact creatures · ' + counts.artifactBody + ' sources · ' + counts.artifactPayoff + ' team bonuses';
+  }
   if (supportsSpells(counts)) {
     const extra = counts.playableAdventure ? ' plus ' + counts.playableAdventure + ' on-color Adventure' + (counts.playableAdventure === 1 ? '' : 's') : '';
     return 'Spells · ' + counts.spell + ' instants and sorceries' + extra + ' support ' + counts.spellPayoff + ' cast triggers.';
@@ -68,6 +72,14 @@ function planFit(card, counts) {
   const r = card.roles;
   const reasons = [];
   const add = (score, detail) => reasons.push({ score, detail });
+  if (r.costlyDraw && counts.fourPlus >= 10) {
+    add(-Math.min(8, 2 * (counts.fourPlus - 9)), counts.fourPlus + ' other spells at four mana or more');
+  }
+  if (r.landNames && counts.fourPlus >= 8) {
+    const floor = card.manaValue - r.landNames;
+    if (floor >= 6) add(-Math.min(18, (floor - 5) * 8),
+      'at least ' + floor + ' mana with ' + r.landNames + ' projected land names');
+  }
   if (r.temporaryTheft) {
     // Borrowing a blocker matters most when attacking or sacrificing it.
     // Separate a single outlet from a deck that can reliably draw one.

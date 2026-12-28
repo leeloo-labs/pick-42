@@ -1,6 +1,7 @@
 'use strict';
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
+const { normalizeCardName } = require('./csv.cjs');
 const cardId = (card) => String(card.grpId ?? card.name);
 const counts = (cards) => {
   const result = new Map();
@@ -12,6 +13,43 @@ function contentId(value) {
   const text = JSON.stringify(value);
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
   return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+// Keep the actual pool intact. Only inference needs to know which copies
+// arrived without a choice. Course snapshots can reorder identical cards.
+function pickTwoRead(state, records, demo, excluded) {
+  const forced = { ...state.forcedPairs };
+  const finished = !state.pack?.length && state.pool.length === 42;
+  const offers = new Map();
+  for (const r of records) {
+    if (r.demo !== demo || r.draftId !== state.draftId || r.setCode !== state.setCode || r.format !== state.format
+        || r.packNumber > state.packNumber || (r.packNumber === state.packNumber && !finished && r.pickNumber >= state.pickNumber)) continue;
+    if (r.pack.length === 2 && r.actual.length === 2) {
+      forced[r.packNumber] = r.actual.map(cardId);
+      continue;
+    }
+    // A pack comes back four rounds later. Count each original pack
+    // once per color, even when the same card wheels.
+    if (!r.gate.ready || r.pickNumber < 3 || r.pickNumber > 6 || r.pack.length <= 2) continue;
+    for (const card of r.recommendations) {
+      if (!card || !(card.dataScore >= 55) || /\bLand\b/i.test(card.typeLine) || excluded.has(normalizeCardName(card.name))) continue;
+      const colors = new Set(String(card.manaCost || '').match(/[WUBRG]/g));
+      if (colors.size !== 1) continue;
+      const color = [...colors][0];
+      const key = [r.packNumber, (r.pickNumber - 1) % 4, color].join('/');
+      if (!offers.has(key) || offers.get(key).score < card.dataScore) {
+        offers.set(key, { color, score: card.dataScore, name: card.name, pack: r.packNumber, pick: r.pickNumber });
+      }
+    }
+  }
+  const remaining = counts(Object.values(forced).flat().map(grpId => ({ grpId })));
+  const pool = state.pool.map(card => {
+    const id = cardId(card);
+    if (!remaining.get(id)) return card;
+    remaining.set(id, remaining.get(id) - 1);
+    return { ...card, forcedPick: true };
+  });
+  return { pool, offers: [...offers.values()] };
 }
 function createDecisionHistory({ write = () => {}, now = () => new Date().toISOString(), maxDrafts = 10 } = {}) {
   let records = [];
@@ -32,6 +70,7 @@ function createDecisionHistory({ write = () => {}, now = () => new Date().toISOS
       trim();
     },
     resetSample() { records = records.filter((record) => !record.demo); },
+    pickTwoRead: (state, demo = false, excluded = new Set()) => pickTwoRead(state, records, demo, excluded),
     capture(snapshot) {
       if (!snapshot.draftId || !snapshot.pack?.length || !snapshot.packNumber || !snapshot.pickNumber) return false;
       const id = keyFor(snapshot, snapshot.demo);

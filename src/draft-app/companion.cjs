@@ -213,8 +213,14 @@ function createDraftCompanion({
     return exclusionKeysForDraft(poolExclusionPreference, draftScopeId());
   }
 
+  function pickTwoRead() {
+    return normalizeFormat(draftState.format) === 'pick-two'
+      ? decisionHistory.pickTwoRead(draftState, sessionMode === 'demo', activePoolExclusions())
+      : null;
+  }
+
   function activeDraftPool() {
-    return filterActivePool(draftState.pool, poolExclusionPreference, draftScopeId());
+    return filterActivePool(pickTwoRead()?.pool || draftState.pool, poolExclusionPreference, draftScopeId());
   }
 
   function currentDraftLane(preference = lanePreference) {
@@ -646,6 +652,7 @@ function createDraftCompanion({
       selectedBuildId: activeBuildId(deckBuilds),
       pickPair,
       pickPairs,
+      passedOffers: gate.ready ? pickTwoRead()?.offers || [] : [],
       recommendationGate: gate,
       poolSummary: {
         ...poolSummary(modelingPool),

@@ -64,7 +64,11 @@ function renderLane() {
   setText('lane-detail', detail);
   byId('lane-confidence').hidden = Boolean(lane.manual);
   setText('lane-confidence', `${lane.confidence ?? 0}%`);
-  byId('lane-confidence').title = 'Lane confidence from the pool and stage of the draft';
+  const evidence = lane.evidence;
+  byId('lane-confidence').title = evidence?.forcedCards != null
+    ? ['Lane confidence from chosen cards and draft stage', evidence.forcedCards + ' forced cards excluded',
+      evidence.corpusMatch && Math.round(evidence.trophyWeight * 100) + '% trophy weight'].filter(Boolean).join(' · ')
+    : 'Lane confidence from the pool and stage of the draft';
   setIcon(byId('lane-glyph'), lane.status === 'locked' ? 'lock-keyhole' : lane.status === 'committed' ? 'scan-search' : 'unlock');
   setText('lane-lock-name', `Lock in ${lane.label} — no splash`);
   setText('lane-splash-name', `Lock in ${lane.label} — light splash`);
@@ -354,7 +358,7 @@ function renderPairs(forced, ready) {
   host.hidden = !forced && !active;
   if (host.hidden) return null;
   if (forced) {
-    host.append(element('strong', '', 'Final two · both cards go into your pool'),
+    host.append(element('strong', '', 'Final two · both join your pool · no lane signal'),
       element('p', '', model.draft.pack.map(card => card.name).join(' + ')));
     return null;
   }
@@ -368,6 +372,18 @@ function renderPairs(forced, ready) {
     header.append(clear);
   } else header.append(element('span', '', 'Click a card to pin it'));
   host.append(header);
+  const offers = model.passedOffers || [];
+  const counts = new Map();
+  for (const { color } of offers) counts.set(color, (counts.get(color) || 0) + 1);
+  const repeated = [...counts].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]);
+  if (repeated.length) {
+    const colors = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
+    const line = element('div', 'passed-offers', 'Passed at picks 3–6 · 55+ raw · ' + repeated.map(([c, n]) => colors[c] + ' ×' + n).join(' · '));
+    line.title = ['Distinct packs with a single-color spell rated 55+ raw at picks 3–6. Two or more packs per color.',
+      ...offers.filter(o => counts.get(o.color) >= 2).map(o => 'P' + o.pack + ' pick ' + o.pick + ' · ' + o.name + ' · ' + o.score)
+    ].join('\n');
+    host.append(line);
+  }
   const seen = new Set();
   let best = null;
   for (const pair of options) {

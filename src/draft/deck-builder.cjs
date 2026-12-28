@@ -6,6 +6,9 @@ const { planRoles, planCounts, supportsSpells, describePlan, planFit } = require
 const {
   analyzeCardRole,
   analyzePoolSynergy,
+  artifactBody,
+  artifactPayoff,
+  drawSpell,
   curveProfile,
   curvePressure,
   duplicateAdjustment,
@@ -82,6 +85,10 @@ function cardRoles(card) {
   const bounce = /return target (?:nonland permanent|creature)\b[^.]*to (?:its|their) owner['’]s hand/i.test(rulesText);
   return {
     creature: isCreature(card),
+    artifactBody: artifactBody(card),
+    artifactPayoff: artifactPayoff(card),
+    costlyDraw: manaValue(card.manaCost) >= 4 && drawSpell(card),
+    fourPlus: manaValue(card.manaCost) >= 4,
     makesBody,
     interaction: Boolean(role.kind) || sacrificeRemoval || bounce,
     premiumRemoval: role.kind === 'premium-removal',
@@ -272,7 +279,7 @@ function assembleSpells(scoredCards, archetype, context, target, spells) {
     let best = null;
     const support = planCounts(selected);
     const reconsider = new Set(available.filter(c =>
-      (c.roles.spellPayoff || c.roles.bigSpellPayoff || c.roles.graveyardDamage || c.roles.temporaryTheft)
+      (c.roles.artifactPayoff || c.roles.spellPayoff || c.roles.bigSpellPayoff || c.roles.graveyardDamage || c.roles.temporaryTheft)
       && planFit(c, support).score >= 0));
     // Keep the extra search small for Sealed, which evaluates ten pairs.
     const fringe = new Set();
@@ -486,6 +493,13 @@ function buildOne({ pool, seventeenLands, untapped, archetype, archetypeCorpus, 
   }) : null;
   const draftedLands = pool.filter((card) => isLand(card) && !isBasicLand(card));
   const scoredCards = scorePoolCards({ cards: pool, seventeenLands, untapped, archetype, setCode });
+  // Model the largest possible land-name discount from this mana base.
+  // Count distinct names, never copies or off-color lands left in the pool.
+  for (const card of scoredCards) {
+    if (!card.roles.costlyDraw || !/costs .+ less to cast, where X is the number of differently named lands you control/i.test(card.rulesText)) continue;
+    const projected = allocateLands(scoredCards, draftedLands, archetype, 17);
+    card.roles.landNames = new Set(projected.lands.map(land => land.name)).size;
+  }
   const initial = selectSpells(scoredCards, archetype, context, 23);
   let landCount = lowCurveLandCount(initial.selected);
   let selection = initial;
