@@ -1140,7 +1140,7 @@ button { color: inherit; }
 .review-stat-strip div + div { border-left: 1px solid var(--line); }
 .review-stat-strip span { color: var(--quiet); font-size: 10px; font-weight: 850; letter-spacing: .1em; }
 .review-stat-strip strong { margin-top: 6px; font-size: 15px; font-variant-numeric: tabular-nums; }
-.review-shape-stat.close strong { color: var(--gold); }
+.review-shape-stat.recovery strong, .review-shape-stat.close strong { color: var(--gold); }
 .review-shape-stat.blowout strong { color: var(--violet); }
 .review-shape-stat.one-sided strong { color: var(--red); }
 .review-shape-stat.controlled strong, .review-shape-stat.decisive strong { color: var(--green); }
@@ -1150,6 +1150,7 @@ button { color: inherit; }
 .review-turning-point-card[hidden] { display: none; }
 .review-moments ol { list-style: none; padding: 0; margin: 10px 0 0; }
 .review-moments li { display: grid; grid-template-columns: 62px 1fr; gap: 8px; font-size: 13px; line-height: 1.5; padding: 7px 0; }
+#review-more-moments:not([open]) + #review-moment-list .review-extra-play { display: none; }
 .review-moments li + li { border-top: 1px solid var(--line); }
 .review-moments li strong { color: var(--violet); font-variant-numeric: tabular-nums; }
 .review-alternative { display: block; margin-top: 6px; border-left: 2px solid var(--violet); padding: 4px 0 4px 10px; }

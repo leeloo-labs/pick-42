@@ -4,12 +4,13 @@ const { EventEmitter } = require('node:events');
 const { manaProfile, manaValue, plainLaneName } = require('./blend-engine.cjs');
 const { normalizeFormat, trophyThreshold } = require('./archetype-corpus.cjs');
 const { normalizeCardName } = require('./csv.cjs');
+const { combatBlocks, lateRecovery } = require('./review-sequences.cjs');
 const { winningFinish, reviewHighlights, stunInvestments, drawnAnswer, answerUntap } = require('./review-highlights.cjs');
 
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 14;
+const CAPTURE_VERSION = 15;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -530,6 +531,9 @@ function contributionAnalysis(review) {
     row.details.add(detail);
     support.set(source.name, row);
   };
+  for (const play of combatBlocks(review, inferredLocalSeatId(review))) {
+    if (play.blocker) credit(play.blocker, 'BLOCK', play.detail);
+  }
   for (const link of links) {
     const { kind, source, target, turn } = link;
     if (kind === 'block' && link.power >= 4) {
@@ -910,6 +914,11 @@ function gameShapeAnalysis(review, dominance = dominanceAnalysis(review), defens
     && ((contestedRate >= 0.5 && leadChanges >= 2 && minimumScore <= -2.5 && maximumScore >= 2.5)
       || (contestedRate >= 0.4 && bothUnderPressure && leadChanges >= 1));
   const multiBlock = largestMultiBlock(review);
+  const recovery = lateRecovery(review, inferredLocalSeatId(review));
+  if (recovery) return {
+    available: true, tier: 'recovery', label: 'LATE RECOVERY', headline: 'Late recovery at low life',
+    detail: recovery.text, leadChanges, contestedRate: Math.round(contestedRate * 100)
+  };
 
   // Distinguish a low life total from a reversal. Require sustained earlier
   // control, a demonstrated answer sequence and a retained threat. A win,
@@ -1486,6 +1495,8 @@ function eventGameNote(game) {
   const mana = variance?.you;
   if (game.earlyConcession) return 'Early concession · limited evidence';
   if (turningPoint?.detected) return turningPoint.title;
+  if (game.postGame.gameVerdict?.combatLesson) return game.postGame.gameVerdict.title;
+  if (gameShape?.tier === 'recovery') return gameShape.detail;
   if (gameShape?.tier === 'one-sided') {
     const final = game.gameTrajectory?.at(-1);
     return final ? `Sustained pressure. Creature power ended at ${final.opponent.power} to your ${final.you.power}.` : gameShape.headline;
@@ -1625,12 +1636,18 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
   const turningPoint = turningPointAnalysis(review);
   const buildDeviation = buildDeviationAnalysis(review.deck);
   const series = reviewSeriesAnalysis(review, relatedReviews, seventeenLands);
-  const gameVerdict = verdictAnalysis(review, { variance, drawQuality, contributions, gameShape });
-  const baseVerdict = series?.verdict ? { ...series.verdict } : {
+  const lesson = review.status === 'complete' && review.won === false && !turningPoint.detected
+    ? combatBlocks(review, inferredLocalSeatId(review)).find(play => play.title) : null;
+  const gameVerdict = lesson ? {
+    combatLesson: true, label: 'FIRST STRIKE', tone: 'caution', title: 'Turn ' + lesson.turn + ' · ' + lesson.title,
+    summary: lesson.text,
+    action: gameShape.tier === 'recovery' ? gameShape.detail : 'The second damage step requires the creature to survive the first.'
+  } : verdictAnalysis(review, { variance, drawQuality, contributions, gameShape });
+  const baseVerdict = !lesson && series?.verdict ? { ...series.verdict } : {
     ...gameVerdict,
     scope: 'game'
   };
-  if (series?.verdict && gameShape.tier === 'one-sided') {
+  if (!lesson && series?.verdict && gameShape.tier === 'one-sided') {
     baseVerdict.summary = gameShape.detail + ' ' + baseVerdict.summary;
   }
   const verdict = applyDeviationToVerdict(celebrateBlowout(review, dominance, baseVerdict, series), review, buildDeviation, contributions);

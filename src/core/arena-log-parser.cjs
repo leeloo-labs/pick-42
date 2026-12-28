@@ -112,6 +112,7 @@ class ArenaLogParser extends EventEmitter {
     this.seenCardIds = new Set();
     this.pendingCombatChoice = null;
     this.combatSequence = 0;
+    this.combatWindow = 0;
     this.state = {
       connected,
       complete: false,
@@ -334,6 +335,9 @@ class ArenaLogParser extends EventEmitter {
     }
     this.#applyZones(update.zones, wasInitialized);
     this.#applyTurn(update.turnInfo, previousTurn, wasInitialized);
+    if (this.state.turn.phase === 'Combat' && (previousTurn.phase !== 'Combat' ||
+        previousTurn.number !== this.state.turn.number ||
+        (this.state.turn.step === 'Begin combat' && previousTurn.step !== 'Begin combat'))) this.combatWindow++;
     this.#reconcileCombatChoice();
     if (previousTurn.step === 'Declare attackers' && this.state.turn.step !== 'Declare attackers') this.pendingCombatChoice = null;
     this.#applyActions(update.actions);
@@ -613,6 +617,8 @@ class ArenaLogParser extends EventEmitter {
       this.#addEvent({
         kind: 'damage',
         stateId: update.gameStateId,
+        combatWindow: this.combatWindow,
+        combatDamage: this.#annotationNumber(annotation, ['type']) === 1,
         annotationKey: identity !== null ? eventKey : null,
         step: this.state.turn.step,
         tokenCreator: this.tokenOrigins.get(sourceId) || null,

@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 14);
+  assert.equal(review.captureVersion, 15);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1961,4 +1961,87 @@ test('draw, removal, untap and activation require independent copy-aware evidenc
   assert.doesNotMatch(line(s => { s[12].persistentAnnotations.pop(); }), /untapped/);
   assert.doesNotMatch(line(s => { s[15].gameObjects[0].parentId = 21; }), /untapped/);
   assert.equal(activationReplay().cardsPlayed.reduce((sum, c) => sum + c.playerDamage, 0), 5);
+});
+
+function combatReplay(edit) {
+  return supportReplay(edit, require('../fixtures/review-combat.cjs')).postGame;
+}
+
+test('first strike explains the post-block boost, split damage and the failed second hit', () => {
+  const pg = combatReplay();
+  assert.match(pg.highlights.find(p => p.turn === 3).text, /blocked Attacker at 2 power.*Boost.*5 power.*4 to Blocker and 1 to you/);
+  assert.match(pg.verdict.title, /Turn 5.*Blocker died before its second hit/);
+  assert.match(pg.verdict.summary, /Strike.*double strike.*3.*first-strike.*4 toughness/);
+  for (const edit of [
+    s => { s[4].persistentAnnotations = []; },
+    s => { s[5].annotations.pop(); },
+    s => { s[5].annotations[1].affectedIds = [99]; },
+    s => { s[5].turnInfo.step = 'Step_CombatDamage'; }
+  ]) assert.notEqual(combatReplay(edit).verdict.label, 'FIRST STRIKE');
+  assert.ok(!combatReplay(s => { s[0].persistentAnnotations = []; }).highlights.some(p => p.text.includes('Boost')));
+});
+
+test('incoming damage joins both steps for one attacker, excluding other copies, targets and combats', () => {
+  const line = edit => combatReplay(edit).highlights.find(p => p.incomingDamage)?.text;
+  assert.match(line(), /Chapters.*3 to 5.*Strike.*double strike.*10 damage.*5 first strike.*5 regular.*19 to 9/);
+  for (const edit of [
+    s => { s[13].annotations[0].affectedIds = [23]; },
+    s => { s[13].annotations[0].details[0].valueInt32 = [2]; },
+    s => { s[13].annotations[0].affectorId = 99; s[13].gameObjects = [{ ...s[9].gameObjects[0], instanceId: 99 }]; },
+    s => { s.splice(13, 0, { turnInfo: { ...s[12].turnInfo, phase: 'Phase_Main2' } }); }
+  ]) assert.doesNotMatch(line(edit), /10 damage|19 to 9/);
+  assert.doesNotMatch(line(s => { s[11].annotations = []; }), /double strike/);
+});
+
+test('the Saga recast requires a public return and the exact hand, trigger and exile identities', () => {
+  const text = edit => combatReplay(edit).highlights.map(p => p.text).join(' ');
+  assert.match(text(), /Chapters exiled your Guard.*Dancer returned Chapters.*recast Chapters.*Chapters returned your Guard from exile/);
+  assert.doesNotMatch(text(s => { s[8].persistentAnnotations.splice(1, 1); }), /Dancer returned|recast/);
+  assert.doesNotMatch(text(s => { s[14].annotations[0].details[0].valueInt32 = [88]; }), /recast/);
+  assert.doesNotMatch(text(s => { s[18].annotations[0].details[0].valueInt32 = [35]; }), /returned your Guard from exile/);
+  assert.doesNotMatch(text(s => { s[17].gameObjects[0].parentId = 30; }), /returned your Guard from exile/);
+});
+
+test('extort joins a paid public trigger to both life changes without treating life loss as damage', () => {
+  const line = edit => combatReplay(edit).highlights.filter(p => p.turn === 15);
+  assert.match(line()[0].text, /Toll.*extort.*Dancer.*9 to 8.*20 to 21/);
+  for (const edit of [
+    s => { s[19].persistentAnnotations = []; },
+    s => { s[20].annotations[0].affectedIds = [47]; },
+    s => { s[20].annotations[1].affectorId = 50; },
+    s => { s[20].annotations.pop(); },
+    s => { s[20].annotations.push({ type: ['AnnotationType_DamageDealt'], affectorId: 48, affectedIds: [1] }); }
+  ]) assert.deepEqual(line(edit), []);
+});
+
+test('late recovery needs a sustained low life total, matching damage, an answer and a cleared opposing board', () => {
+  const game = { status: 'complete', won: false, result: { winnerSeatId: 2 },
+    gameTrajectory: Array.from({ length: 13 }, (_, i) => ({ gameTurn: i + 1,
+      you: { life: i < 9 ? 18 : 2, creatures: 2, power: 7, hand: 1 },
+      opponent: { life: i < 10 ? 20 : i < 12 ? 13 : 8, power: i < 11 ? 4 : 0, creatures: i < 11 ? 1 : 0, hand: 3 }
+    })),
+    links: [{ kind: 'answer', turn: 12 }],
+    damageEvents: [7, 5].map((amount, i) => ({ turn: 11 + 2 * i, amount, affectedIds: [2], sourceCard: { ownerSeatId: 1 } })) };
+  const shape = edit => { const copy = structuredClone(game); edit(copy); return gameShapeAnalysis(copy); };
+  assert.equal(gameShapeAnalysis(game).tier, 'recovery');
+  assert.match(gameShapeAnalysis(game).detail, /2 life.*12 damage.*11 and 13.*20 to 8/);
+  for (const edit of [
+    r => { r.gameTrajectory.splice(11, 1); }, r => { r.gameTrajectory[11].you.life = 1; },
+    r => { r.damageEvents[1].affectedIds = [99]; }, r => { r.links = []; },
+    r => { r.gameTrajectory[12].opponent.creatures = 1; }, r => { r.won = true; }
+  ]) assert.notEqual(shape(edit).tier, 'recovery');
+});
+
+test('noncombat life loss requires a resolving public source and excludes damage accounting', () => {
+  const fixture = require('../fixtures/review-combat.cjs');
+  const catalog = { ...fixture.catalog, 108: { name: 'Toll', typeLine: 'Enchantment', rulesText: 'Each opponent loses 1 life.' } };
+  const line = edit => supportReplay(edit, { ...fixture, catalog }).postGame.highlights.find(p => p.turn === 15);
+  assert.match(line().text, /Toll caused you to lose 1 life/);
+  assert.equal(line(s => { s[20].annotations.pop(); }), undefined);
+  assert.equal(line(s => { s[20].annotations.push({ type: ['AnnotationType_DamageDealt'], affectorId: 48, affectedIds: [1] }); }), undefined);
+});
+
+test('a pump after blocks also explains the split during regular damage', () => {
+  const pg = combatReplay(s => { s[2].turnInfo.step = 'Step_CombatDamage'; });
+  assert.match(pg.highlights.find(p => p.turn === 3).text, /Boost.*4 to Blocker and 1 to you in combat/);
 });

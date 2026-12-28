@@ -299,6 +299,8 @@ function renderReview() {
     const finish = lines.find(line => line.attackDamage > 0);
     if (finish) {
       detail.prepend(element('strong', '', finish.attackDamage + '-damage attack · '));
+    } else if (lines.some(line => line.recovery)) {
+      detail.prepend(element('strong', '', 'Late recovery · '));
     } else if (gameShape.tier === 'controlled' && turn === analysis.defense?.turn) {
       detail.prepend(element('strong', '', 'Life as a resource · '));
     }
@@ -308,11 +310,15 @@ function renderReview() {
   byId('review-moments').hidden = !rows.length;
   const more = byId('review-more-moments');
   more.hidden = rows.length <= 6;
-  // Keep the ending and any supported alternative visible together.
-  const firstOption = [...grouped.values()].findIndex(lines => lines.some(line => line.alternative));
-  const visible = (_, index) => more.hidden || index >= rows.length - 4 || index === firstOption;
-  byId('review-moment-list').replaceChildren(...rows.filter(visible));
-  byId('review-moment-extra').replaceChildren(...rows.filter((row, i) => !visible(row, i)));
+  // Keep a single list in turn order when the user expands past a
+  // featured midgame swing or possible alternative.
+  const groups = [...grouped.values()];
+  const swing = groups.findIndex(lines => lines.some(line => line.incomingDamage >= 8));
+  const option = groups.findIndex(lines => lines.some(line => line.alternative));
+  rows.forEach((row, i) => {
+    if (!more.hidden && i < rows.length - 4 && i !== option && i !== swing) row.classList.add('review-extra-play');
+  });
+  byId('review-moment-list').replaceChildren(...rows);
   const variance = analysis.variance || {};
   const varianceLevel = String(variance.level || 'LOW').toLowerCase();
   setText('review-variance-title', variance.headline || 'Collecting mana evidence');
@@ -377,7 +383,7 @@ function renderReview() {
   setText('review-verdict-title', verdict.title || 'Verdict pending');
   setText('review-verdict-evidence', verdict.scope === 'event'
     ? (verdict.evidence || 'EVENT COMPLETE')
-    : (verdict.scope === 'series'
+    : (verdict.scope === 'series' || (verdict.combatLesson && series.games > 1)
       ? `${series.games} GAMES · ${series.record} · SAME DECK VERSION`
       : (recording && series.games ? `GAME IN PROGRESS · ${series.games} PRIOR MATCHING GAME${series.games === 1 ? '' : 'S'}` : '1 GAME · CURRENT DECK VERSION')));
   const recap = byId('review-event-recap');

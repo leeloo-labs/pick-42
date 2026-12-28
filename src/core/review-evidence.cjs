@@ -1,5 +1,6 @@
 'use strict';
 
+const { OpponentEvidence } = require('./review-opponent.cjs');
 const { ShortfallEvidence } = require('./review-shortfall.cjs');
 
 const has = (a, kind) => [a.type].flat().includes('AnnotationType_' + kind);
@@ -28,6 +29,7 @@ class ReviewEvidence {
     this.bouncedAuras = new Map();
     this.stunPayments = new Map();
     this.shortfalls = new ShortfallEvidence();
+    this.opponent = new OpponentEvidence();
   }
 
   // Arena supplies the legal attacker list for each potential blocker.
@@ -207,7 +209,7 @@ class ReviewEvidence {
         if (move === 'Sacrifice' && from === 'ZoneType_Battlefield' && to === 'ZoneType_Graveyard') {
           const cost = state.battlefield.find(c => c.instanceId === previous && c.controllerSeatId === seat);
           const spell = card(Number(a.affectorId));
-          if (cost && /\bBargain\b/i.test(spell?.rulesText)) record('bargain', own(spell.instanceId), cost);
+          if (cost && /\bBargain\b/i.test(spell?.rulesText)) record('bargain', own(spell.instanceId), cost, { role: /\bRole\b/.test(cost.typeLine) });
         }
         // The public graveyard object, its zone changes and the local draw
         // must all match. Never inspect the contents of either library.
@@ -275,6 +277,8 @@ class ReviewEvidence {
     }
 
     for (const id of update.diffDeletedPersistentAnnotationIds || []) this.attachments.delete(id);
+
+    this.opponent.capture(update, state, { number, parent, card, zone, category, priorIds, resolvedTargets, deaths, record });
 
     // Both public creatures must exchange damage and die in this combat
     // update. A block or a trip to the graveyard alone isn't a trade.
