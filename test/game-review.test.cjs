@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 9);
+  assert.equal(review.captureVersion, 10);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1621,4 +1621,50 @@ test('the event recap distinguishes pressure, late flood, repeated support and c
   assert.doesNotMatch(wrap.action, /cut|another game|run it back/i);
   games[0].deck = { mana: { sources: { B: 0, R: 7 } } };
   assert.match(eventWrapUpVerdict(reviewEventGroups(games)[0]).action, /7 red sources and no black.*double red/);
+});
+
+const untapReplay = edit => supportReplay(edit, require('../fixtures/review-untap.cjs'));
+
+test('an undone local spell is neither played nor credited, even when its ID is reused', () => {
+  const review = untapReplay();
+  assert.ok(!review.cardsPlayed.some(c => c.name === 'Torch the Tower'));
+  assert.deepEqual(review.links.filter(l => l.kind === 'cast').map(l => l.source.name), ["Johann's Stopgap"]);
+  const retried = untapReplay(states => {
+    const { annotate } = require('../fixtures/review-support.cjs');
+    states.splice(3, 0, states[1], { annotations: [annotate('UserActionTaken', 1, 30, { actionType: 1 })] });
+  });
+  assert.equal(retried.links.filter(l => l.kind === 'cast' && l.source.name === 'Torch the Tower').length, 1);
+  assert.equal(retried.cardsPlayed.find(c => c.name === 'Torch the Tower').quantity, 1);
+});
+
+test('a resolved untap, self-bounce and final activated hit explain lethal at omitted zero life', () => {
+  const review = untapReplay();
+  assert.equal(review.gameTrajectory.at(-1).opponent.life, 0);
+  const finish = review.postGame.turningPoint;
+  assert.equal(finish.label, 'LETHAL ACTIVATION');
+  assert.match(finish.summary, /Stopgap untapped Unruly Catapult.*returned your Harried Spearguard.*final point/);
+  assert.equal(turningPointAnalysis({ ...review, damageEvents: [] }).detected, false);
+  for (const change of [
+    states => { states[9].persistentAnnotations = []; },
+    states => { states[12].gameObjects[0].parentId = 21; },
+    states => { states[13].persistentAnnotations = []; },
+    states => { states[13].gameInfo.results[0].reason = 'ResultReason_Concede'; },
+    states => { states[13].players[0].lifeTotal = 1; }
+  ]) assert.equal(untapReplay(change).postGame.turningPoint.detected, false);
+});
+
+test('Wicked Role support follows both combat hits and the graveyard trigger without inflating damage', () => {
+  const review = untapReplay();
+  const highlights = review.postGame.highlights.map(h => h.text).join(' ');
+  assert.match(highlights, /Witch's Mark.*Wicked Role.*Sleep-Cursed Faerie.*2 .*both combat/);
+  assert.match(highlights, /opponent lost 1 life/);
+  assert.equal(review.cardsPlayed.reduce((sum, c) => sum + c.playerDamage, 0), 9);
+  const missing = untapReplay(states => {
+    states[5].diffDeletedPersistentAnnotationIds = [90];
+    states[6].persistentAnnotations = [];
+  });
+  assert.equal(missing.links.filter(l => l.kind === 'roleHit').length, 1);
+  assert.ok(!missing.links.some(l => l.kind === 'roleLoss'));
+  const unrelated = untapReplay(states => { states[3].persistentAnnotations[1].affectedIds = [21]; });
+  assert.ok(!unrelated.links.some(l => l.kind === 'roleHit'));
 });

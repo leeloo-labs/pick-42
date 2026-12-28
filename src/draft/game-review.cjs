@@ -9,7 +9,7 @@ const { winningFinish, reviewHighlights } = require('./review-highlights.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 9;
+const CAPTURE_VERSION = 10;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -541,6 +541,8 @@ function contributionAnalysis(review) {
       credit(source, 'LAND RECOVERY', `Recovered ${target.name} on turn ${turn}` + (played ? ', played that turn' : ''));
     }
     if (kind === 'bounce') credit(source, 'BOUNCE', `Returned ${target.name} to hand on turn ${turn}`);
+    if (kind === 'roleHit') credit(source, 'ROLE', '+1/+1 on ' + target.name + ' during combat on turn ' + turn);
+    if (kind === 'roleLoss') credit(source, 'ROLE', target.name + ' caused ' + link.amount + ' life loss on turn ' + turn);
     if (kind === 'trade') credit(source, 'TRADE', `Traded with ${target.name} on turn ${turn}`);
   }
   // Preserve the damage leaders, with room for one additional card that
@@ -1529,7 +1531,7 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
       variance,
       drawQuality,
       contributions,
-      highlights: reviewHighlights(review, inferredLocalSeatId(review)),
+      highlights: reviewHighlights(review, inferredLocalSeatId(review), turningPoint),
       dominance,
       gameShape,
       turningPoint,
@@ -1840,7 +1842,11 @@ class GameReviewTracker extends EventEmitter {
       if (link.kind === 'handEntry') record.handEntries.set(link.id, link);
       else if (link.kind === 'landEntry') record.landEntries.set(link.id, link);
       else if (link.kind === 'land') record.landTurns.add(link.turn);
-      else record.links.set([link.turn, link.kind, link.source.instanceId, link.target.instanceId, link.landId, link.victim?.instanceId, link.dealer?.instanceId].join('/'), link);
+      else {
+        const identity = [link.turn, link.kind, link.source.instanceId, link.target.instanceId,
+          link.landId, link.victim?.instanceId, link.dealer?.instanceId, link.step];
+        record.links.set(identity.join('/'), link);
+      }
     }
     // Keep all cards seen in hand for IIH. Only the kept hand and explicit
     // library draws belong in the random mana sample. Unknown arrivals
@@ -1870,13 +1876,13 @@ class GameReviewTracker extends EventEmitter {
       ...(state.hand || []),
       ...(state.graveyard || []),
       ...(state.exile || []),
-      ...(state.stack || []).filter((card) => Number(card.ownerSeatId) === Number(state.localSeatId)),
+      ...(state.stack || []).filter((card) => !card.pendingCast && Number(card.ownerSeatId) === Number(state.localSeatId)),
       ...(state.battlefield || []).filter((card) => Number(card.ownerSeatId) === Number(state.localSeatId))
     ];
     for (const card of localCards) record.cardsSeen.set(cardKey(card), clone(card));
 
     const playedNow = [
-      ...(state.stack || []).filter((card) => Number(card.ownerSeatId) === Number(state.localSeatId)),
+      ...(state.stack || []).filter((card) => !card.pendingCast && Number(card.ownerSeatId) === Number(state.localSeatId)),
       ...(state.battlefield || []).filter((card) => Number(card.ownerSeatId) === Number(state.localSeatId))
     ].filter((card) => !isLand(card) && (!card.objectType || card.objectType === 'GameObjectType_Card'));
     const battlefieldKeys = new Set((state.battlefield || [])
@@ -1913,8 +1919,8 @@ class GameReviewTracker extends EventEmitter {
           && (!castSource.objectType || castSource.objectType === 'GameObjectType_Card');
         if (isOwnCastCard) {
           const key = cardKey(castSource);
-          record.links.set('cast/' + key + '/' + event.turn + '/' + (event.faceCard?.name || castSource.name), {
-            kind: 'cast', turn: event.turn, source: { name: castSource.name, stableId: key },
+          record.links.set('cast/' + key + '/' + event.turn + '/' + (event.stackId ?? event.faceCard?.name ?? castSource.name), {
+            kind: 'cast', turn: event.turn, stateId: event.stateId, source: { name: castSource.name, stableId: key, instanceId: event.stackId },
             face: event.faceCard?.name || null
           });
           const current = record.playedCards.get(key) || {

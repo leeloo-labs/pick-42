@@ -5,6 +5,48 @@ const dealtBy = (event, seat) => Number(event.sourceCard?.controllerSeatId || ev
 const hitsPlayer = (event, seat) => event.amount > 0 && event.affectedIds?.includes(seat);
 const join = names => names.length <= 2 ? names.join(' and ') : names.slice(0, -1).join(', ') + ' and ' + names.at(-1);
 
+function verifiedUntap(links, hit, seat) {
+  if (!hit || !dealtBy(hit, seat) || hit.stateId == null) return null;
+  const link = links.find(l => l.kind === 'untapHit' && l.turn === hit.turn && l.stateId === hit.stateId
+    && l.target.instanceId === hit.sourceCard.instanceId && l.amount === hit.amount && l.untapState < hit.stateId);
+  return link && links.some(l => l.kind === 'cast' && l.turn === hit.turn
+    && l.source.instanceId === link.source.instanceId && l.stateId < link.untapState) ? link : null;
+}
+
+// A tap ability may finish the game during combat. Require the same
+// permanent, the actual triggering spell and the final player damage.
+function untapFinish(review, seat, end) {
+  const links = review.links || [];
+  const hits = (review.damageEvents || []).filter(e => hitsPlayer(e, 3 - seat));
+  const hit = hits.at(-1);
+  if (!hit || hit.turn !== end.gameTurn) return null;
+  const link = verifiedUntap(links, hit, seat);
+  if (!link || !(link.lifeBefore > 0) || link.lifeBefore - hit.amount !== end.opponent.life) return null;
+  const { source, target, turn } = link;
+  const spell = links.filter(l => l.turn === turn && l.source.instanceId === source.instanceId);
+  const resolved = spell.filter(l => l.stateId > link.untapState && l.stateId < hit.stateId);
+  const returned = resolved.find(l => l.kind === 'return');
+  const draw = resolved.filter(l => l.kind === 'draw').length === 1;
+  const prior = verifiedUntap(links, hits.at(-2), seat);
+  const consecutive = prior?.turn === turn && prior.target.instanceId === target.instanceId
+    && prior.stateId < link.untapState && prior.lifeBefore - prior.amount === link.lifeBefore;
+  const lines = consecutive
+    ? [prior.source.name + ' untapped ' + target.name + ', which put your opponent at ' + link.lifeBefore + ' life.',
+      'Casting ' + source.name + ' untapped it again.']
+    : ['Casting ' + source.name + ' untapped ' + target.name + '.'];
+  if (returned) lines.push('You returned your ' + returned.target.name + ' to hand' + (draw ? ' and drew a card' : '') + '.');
+  lines.push(target.name + ' dealt the final ' + (hit.amount === 1 ? 'point.' : hit.amount + ' damage.'));
+  const amount = total(hits.filter(e => dealtBy(e, seat) && e.sourceCard.instanceId === target.instanceId));
+  return {
+    detected: true, label: 'LETHAL ACTIVATION', turn, damage: hit.amount, life: end.you.life,
+    title: target.name + ' dealt lethal after ' + source.name + '.',
+    confidence: 'TURN ' + turn + ' · UNTAP AND DAMAGE RECORDED',
+    summary: lines.join(' '), action: amount > hit.amount
+      ? 'It dealt ' + amount + ' damage to your opponent this game.' : 'You finished at ' + end.you.life + ' life.',
+    spellId: source.instanceId
+  };
+}
+
 // Require consecutive snapshots and a reconciled life change. A concession,
 // a missing combat step or a life adjustment cannot establish this finish.
 function winningFinish(review) {
@@ -12,7 +54,12 @@ function winningFinish(review) {
   if (review.won !== true || review.status !== 'complete' || /concede/i.test(review.result?.reason || '')) return unavailable;
   const seat = Number(review.result?.winnerSeatId);
   const [before, end] = (review.gameTrajectory || []).slice(-2);
-  if (![1, 2].includes(seat) || !before || before.gameTurn + 1 !== end.gameTurn || end.activeSeatId !== seat) return unavailable;
+  if (![1, 2].includes(seat) || !end || end.gameTurn !== review.turns) return unavailable;
+  if (end.you?.life > 0 && Number.isFinite(end.opponent?.life) && end.opponent.life <= 0) {
+    const finish = untapFinish(review, seat, end);
+    if (finish) return finish;
+  }
+  if (!before || before.gameTurn + 1 !== end.gameTurn || end.activeSeatId !== seat) return unavailable;
   const life = end.you?.life;
   const start = before.opponent?.life;
   if (!(life > 0 && start > 0 && Number.isFinite(end.opponent?.life) && end.opponent.life <= 0)) return unavailable;
@@ -154,7 +201,7 @@ function defensivePlays(links, add) {
   }
 }
 
-function reviewHighlights(review, seat) {
+function reviewHighlights(review, seat, finish = winningFinish(review)) {
   if (!seat || review.status !== 'complete') return [];
   const links = review.links || [];
   const damage = review.damageEvents || [];
@@ -169,12 +216,15 @@ function reviewHighlights(review, seat) {
   for (const link of links) {
     const { turn, kind, source, target } = link;
     if (kind === 'doubleStrike') {
-      const hits = damage.filter(e => e.turn === turn && e.sourceCard?.instanceId === target.instanceId && hitsPlayer(e, 3 - seat));
+      const hits = damage.filter(e => e.turn === turn && e.sourceCard?.instanceId === target.instanceId && hitsPlayer(e, 3 - seat)
+        && ['First-strike damage', 'Combat damage'].includes(e.step));
       if (hits.some(e => e.step === 'First-strike damage') && hits.some(e => e.step === 'Combat damage')) {
         add(turn, source.name + ' gave ' + target.name + ' double strike. It dealt ' + total(hits) + ' to your opponent across both damage steps.');
       }
     }
-    if (kind === 'return' && casts.some(c => c.turn === turn && c.source.stableId === 'i:' + target.stableId)) {
+    if (kind === 'return' && !(finish?.spellId != null && finish.spellId === source.instanceId)
+        && casts.some(c => c.turn === turn && c.source.stableId === 'i:' + target.stableId
+          && (link.stateId == null || c.stateId > link.stateId))) {
       const prior = casts.some(c => c.turn < turn && c.source.stableId === 'i:' + target.stableId);
       add(turn, source.name + ' returned ' + target.name + ' to hand. You cast it ' + (prior ? 'again ' : '') + 'that turn.');
     }
@@ -194,6 +244,24 @@ function reviewHighlights(review, seat) {
   for (const group of creators.values()) {
     const { turn, source, target } = group[0];
     const ids = new Set(group.map(g => g.target.instanceId));
+    const boosted = links.filter(l => l.kind === 'roleHit' && l.source.instanceId === source.instanceId
+      && ids.has(l.token.instanceId) && damage.some(e => e.stateId === l.stateId && e.turn === l.turn
+        && e.step === l.step && e.sourceCard?.instanceId === l.target.instanceId && hitsPlayer(e, 3 - seat)));
+    if (boosted.length) {
+      const first = boosted[0];
+      const both = boosted.some(l => l.turn === first.turn && l.step !== first.step
+        && l.target.instanceId === first.target.instanceId && l.token.instanceId === first.token.instanceId);
+      const draws = links.filter(l => l.kind === 'draw' && l.source.instanceId === source.instanceId && l.turn === turn).length;
+      const untap = damage.filter(e => e.turn === first.turn && hitsPlayer(e, 3 - seat))
+        .map(hit => verifiedUntap(links, hit, seat)).find(l => l?.source.instanceId === source.instanceId);
+      add(first.turn, source.name + (draws === 2 && first.turn === turn ? ' drew two cards and' : '') +
+        ' created the ' + target.name + ' Role on ' + first.target.name + '. Its +1/+1 contributed ' +
+        (both ? '2 damage across both combat steps.' : '1 point of combat damage.') +
+        (untap ? ' The spell also untapped ' + untap.target.name + ' for ' + untap.amount + ' damage.' : ''));
+    }
+    for (const loss of links.filter(l => l.kind === 'roleLoss' && l.source.instanceId === source.instanceId && ids.has(l.target.instanceId))) {
+      add(loss.turn, 'When the ' + target.name + ' Role from ' + source.name + ' went to the graveyard, your opponent lost ' + loss.amount + ' life.');
+    }
     const hits = damage.filter(e => ids.has(e.sourceCard?.instanceId) && dealtBy(e, seat) && hitsPlayer(e, 3 - seat));
     if (!hits.length) continue;
     const draws = links.filter(l => l.kind === 'draw' && l.source.instanceId === source.instanceId && l.turn === turn).length;

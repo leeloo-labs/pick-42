@@ -16,6 +16,9 @@ class ReviewEvidence {
     this.triggers = new Map();
     this.targets = new Map();
     this.attackers = new Set();
+    this.untaps = new Map();
+    this.activations = new Map();
+    this.roles = new Map();
   }
 
   capture(update, state, { own, origin, zone, number, category, parent, card, battlefield, stack }) {
@@ -62,6 +65,7 @@ class ReviewEvidence {
         kind, turn, source: compact(source), target: compact(target), stateId: update.gameStateId, ...extra
       });
     };
+    this.captureSpellSupport(update, state, { own, parent, card, number, zone, priorIds, record });
     // Only confirmed assignments count. A tentative block can be undone
     // and an attacker may still deal damage through a block.
     if (state.turn.step === 'Declare blockers' && state.turn.activeSeatId === 3 - seat) {
@@ -211,6 +215,91 @@ class ReviewEvidence {
       const visible = (cards, type) => cards.filter(c => !removed.has(c.instanceId) && zone(c.zoneId) === type);
       state.finalCombat = this.combatSnapshot(state.turn, seat, targetsOf,
         visible(battlefield(), 'ZoneType_Battlefield'), visible(stack(), 'ZoneType_Stack'));
+    }
+  }
+
+  captureSpellSupport(update, state, { own, parent, card, number, zone, priorIds, record }) {
+    const seat = state.localSeatId;
+    const turn = state.turn.number;
+    const annotations = update.annotations || [];
+    const persistent = update.persistentAnnotations || [];
+    const before = id => state.battlefield.find(c => c.instanceId === id && c.controllerSeatId === seat);
+    if (update.type === 'GameStateType_Full') {
+      this.untaps.clear();
+      this.activations.clear();
+    }
+    // Attribute a power change only when creation, attachment, a continuous
+    // modifier and the observed stat change all agree on the same objects.
+    for (const a of annotations) {
+      if (!has(a, 'TokenCreated')) continue;
+      const spell = own(Number(a.affectorId));
+      for (const id of a.affectedIds || []) {
+        const token = card(id);
+        const attached = persistent.find(p => has(p, 'Attachment') && p.affectorId === id);
+        const target = attached?.affectedIds?.[0];
+        const effect = persistent.find(p => has(p, 'ModifiedPower') && p.affectorId === id && p.affectedIds?.includes(target));
+        const old = before(target);
+        if (!spell || !own(id) || !creature(old) || !own(target) || !effect || effect.id == null
+            || !/\bRole\b/i.test(token.typeLine) || token.objectType !== 'GameObjectType_Token'
+            || !/Enchanted creature gets \+1\/\+1/i.test(token.rulesText)
+            || !Number.isFinite(old.power) || card(target)?.power !== old.power + 1) continue;
+        this.roles.set(id, { source: compact(spell), token: compact(token), creature: compact(old), effect: effect.id, active: true });
+      }
+    }
+    for (const role of this.roles.values()) {
+      if (update.diffDeletedPersistentAnnotationIds?.includes(role.effect)
+          || (update.type === 'GameStateType_Full' && !persistent.some(p => p.id === role.effect))) role.active = false;
+    }
+
+    let resolving = null;
+    for (const a of annotations) {
+      const from = Number(a.affectorId);
+      if (has(a, 'ResolutionStart')) resolving = from;
+      if (has(a, 'ResolutionComplete')) resolving = null;
+      if (a.affectedIds?.length !== 1) continue;
+      const id = Number(a.affectedIds[0]);
+      if (has(a, 'ZoneTransfer') && zone(number(a, 'zone_src')) === 'ZoneType_Battlefield') {
+        const role = this.roles.get(priorIds.get(id));
+        if (role) {
+          role.active = false;
+          role.graveyard = zone(number(a, 'zone_dest')) === 'ZoneType_Graveyard';
+        }
+      }
+      if (has(a, 'ModifiedLife') && id === 3 - seat && from === resolving && number(a, 'life') < 0) {
+        const role = this.roles.get(parent(from));
+        if (role?.graveyard && this.triggers.get(from) === role.token.instanceId
+            && !annotations.some(hit => has(hit, 'DamageDealt') && hit.affectedIds?.includes(id))) {
+          record('roleLoss', role.source, role.token, { amount: -number(a, 'life') });
+        }
+      }
+      // Follow the spell -> triggered ability -> untap -> tap ability
+      // chain. A normal untap or another tap consumes the earlier link.
+      if (has(a, 'TappedUntappedPermanent')) {
+        const ready = this.untaps.get(id);
+        this.untaps.delete(id);
+        if (number(a, 'tapped') === 0 && resolving && parent(resolving) === id && before(id)?.tapped) {
+          const spell = own(this.triggers.get(resolving));
+          if (spell?.objectType === 'GameObjectType_Card' && own(id)) {
+            this.untaps.set(id, { source: compact(spell), turn, untapState: update.gameStateId });
+          }
+        } else if (number(a, 'tapped') === 1 && ready?.turn === turn && parent(from) === id) {
+          this.activations.set(from, ready);
+        }
+      }
+      if (!has(a, 'DamageDealt') || id !== 3 - seat || !(number(a, 'damage') > 0) || !before(from)) continue;
+      const activation = this.activations.get(resolving);
+      if (activation?.turn === turn && parent(resolving) === from) {
+        record('untapHit', activation.source, before(from), { untapState: activation.untapState,
+          amount: number(a, 'damage'), lifeBefore: state.players.find(p => p.seatId === id)?.life });
+        this.activations.delete(resolving);
+      }
+      if (!['First-strike damage', 'Combat damage'].includes(state.turn.step) || number(a, 'type') !== 1) continue;
+      for (const role of this.roles.values()) {
+        if (role.active && role.creature.instanceId === from && before(role.token.instanceId)
+            && before(from).power === number(a, 'damage')) {
+          record('roleHit', role.source, role.creature, { token: role.token, step: state.turn.step });
+        }
+      }
     }
   }
 

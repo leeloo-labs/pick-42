@@ -101,6 +101,7 @@ class ArenaLogParser extends EventEmitter {
     this.abilityParents = new Map();
     this.reviewEvidence = new ReviewEvidence();
     this.damageKeys = new Set();
+    this.pendingCasts = new Map();
     this.mulliganResponses = new Set();
     this.redraws = 0;
     this.keptAfter = null;
@@ -296,8 +297,21 @@ class ArenaLogParser extends EventEmitter {
     const previousTurn = { ...this.state.turn };
 
     this.state.connected = true;
+    // A cancelled targeting/payment prompt restores an earlier full state.
+    // The abandoned stack ID may immediately be reused for another object.
+    if (update.update === 'GameStateUpdate_Undo') {
+      for (const [id, pending] of this.pendingCasts) {
+        if (pending.event.stateId <= update.prevGameStateId) continue;
+        this.pendingCasts.delete(id);
+        this.objects.delete(id);
+        this.objectRoots.delete(id);
+        this.abilityParents.delete(id);
+      }
+      if (update.type === 'GameStateType_Full') this.zones.clear();
+    }
     this.#applyGameInfo(update.gameInfo);
     this.#applyPlayers(update.players, wasInitialized);
+    this.#reconcileFinalLife(update);
     this.#applyObjects(update.gameObjects);
     this.#applyZones(update.zones, wasInitialized);
     this.#applyTurn(update.turnInfo, previousTurn, wasInitialized);
@@ -336,6 +350,25 @@ class ArenaLogParser extends EventEmitter {
           title: Number(winner) === this.state.localSeatId ? 'Game won' : 'Game finished',
           detail: enumLabel(result.reason, 'ResultReason_', 'Result recorded')
         });
+      }
+    }
+  }
+
+  #reconcileFinalLife(update) {
+    // Arena can omit a zero life total from the terminal player patch.
+    // Require the explicit loss reason and a matching life delta.
+    if (this.state.complete && this.state.result?.reason === 'Game') {
+      for (const loss of update.persistentAnnotations || []) {
+        if (![loss.type].flat().includes('AnnotationType_LossOfGame')
+            || this.#annotationString(loss, ['reason']) !== 'SBA_LifeTotal') continue;
+        const seat = Number(loss.affectedIds?.[0]);
+        const patch = update.players?.find(p => Number(p.systemSeatNumber || p.seatId) === seat);
+        const player = this.players.get(seat);
+        if (!patch || patch.lifeTotal != null || !(player?.lifeTotal > 0) || seat === this.state.result.winnerSeatId) continue;
+        const changes = (update.annotations || []).filter(a => [a.type].flat().includes('AnnotationType_ModifiedLife')
+          && a.affectedIds?.includes(seat));
+        const delta = changes.reduce((sum, a) => sum + (this.#annotationNumber(a, ['life']) ?? NaN), 0);
+        if (player.lifeTotal + delta === 0) player.lifeTotal = 0;
       }
     }
   }
@@ -481,7 +514,7 @@ class ArenaLogParser extends EventEmitter {
     };
     const link = (kind, source, target) => {
       if (!source || !target) return;
-      this.state.reviewEvents.push({ kind, turn, source, target });
+      this.state.reviewEvents.push({ kind, turn, source, target, stateId: update.gameStateId });
     };
     for (const a of annotations) {
       const from = Number(a.affectorId);
@@ -531,34 +564,14 @@ class ArenaLogParser extends EventEmitter {
       this.objectRoots.set(originalId, this.#stableInstanceId(originalId));
       this.objectRoots.set(newId, this.#stableInstanceId(originalId));
     }
+    this.#applyCasts(annotations, update);
     this.#reviewAnnotations(annotations, update);
-    // Casts are announced by zone-transfer annotations. Emitting them as events
-    // matters because a cast that is countered within one log batch never
-    // appears in any stack snapshot — the annotation is the only trace.
-    for (const annotation of annotations) {
-      const types = Array.isArray(annotation.type) ? annotation.type : [annotation.type];
-      if (!types.includes('AnnotationType_ZoneTransfer')) continue;
-      if (this.#annotationString(annotation, ['category']) !== 'CastSpell') continue;
-      const castId = (annotation.affectedIds || []).map(Number).find(Number.isFinite);
-      if (!castId) continue;
-      // The identity comes from the id lineage's root: a card cast by an
-      // alternate face gets a fresh stack instance with the face's grpId, and
-      // the printed card is what hand and deck evidence know it as. The stack
-      // instance may also exist only as a bare zone entry.
-      const direct = this.objects.get(castId);
-      const rootId = this.#stableInstanceId(castId);
-      const rootObject = this.handIdentities.get(rootId) || this.objects.get(rootId);
-      const identity = (rootObject?.grpId ? rootObject : null) || (direct?.grpId ? direct : null) || direct || { instanceId: castId };
-      const sourceCard = this.#cardForObject(identity);
-      const faceCard = direct?.grpId && rootObject?.grpId && Number(direct.grpId) !== Number(rootObject.grpId)
-        ? this.#cardForObject(direct)
-        : null;
-      this.#addEvent({
-        kind: 'cast',
-        title: sourceCard?.name ? `${sourceCard.name} cast` : 'A spell was cast',
-        detail: faceCard?.name ? `as ${faceCard.name}` : this.#seatLabel(sourceCard?.ownerSeatId),
-        sourceCard,
-        faceCard
+    if (this.pendingCasts.size) {
+      this.state.reviewEvents = this.state.reviewEvents.filter(link => {
+        const pending = this.pendingCasts.get(link.target?.instanceId);
+        if (!pending || !['selectionCast', 'millCast'].includes(link.kind)) return true;
+        pending.links.push(link);
+        return false;
       });
     }
     for (const [index, annotation] of annotations.entries()) {
@@ -587,6 +600,56 @@ class ArenaLogParser extends EventEmitter {
         sourceCard: source,
         affectedIds
       });
+    }
+  }
+
+  #applyCasts(annotations, update) {
+    // Casts are announced by zone-transfer annotations. Emitting them as events
+    // matters because a cast that is countered within one log batch never
+    // appears in any stack snapshot — the annotation is the only trace.
+    for (const annotation of annotations) {
+      const types = Array.isArray(annotation.type) ? annotation.type : [annotation.type];
+      if (!types.includes('AnnotationType_ZoneTransfer')) continue;
+      if (this.#annotationString(annotation, ['category']) !== 'CastSpell') continue;
+      const castId = (annotation.affectedIds || []).map(Number).find(Number.isFinite);
+      if (!castId) continue;
+      // The identity comes from the id lineage's root: a card cast by an
+      // alternate face gets a fresh stack instance with the face's grpId, and
+      // the printed card is what hand and deck evidence know it as. The stack
+      // instance may also exist only as a bare zone entry.
+      const direct = this.objects.get(castId);
+      const rootId = this.#stableInstanceId(castId);
+      const rootObject = this.handIdentities.get(rootId) || this.objects.get(rootId);
+      const identity = (rootObject?.grpId ? rootObject : null) || (direct?.grpId ? direct : null) || direct || { instanceId: castId };
+      const sourceCard = this.#cardForObject(identity);
+      const faceCard = direct?.grpId && rootObject?.grpId && Number(direct.grpId) !== Number(rootObject.grpId)
+        ? this.#cardForObject(direct)
+        : null;
+      const event = {
+        kind: 'cast',
+        stateId: update.gameStateId,
+        stackId: castId,
+        title: sourceCard?.name ? `${sourceCard.name} cast` : 'A spell was cast',
+        detail: faceCard?.name ? `as ${faceCard.name}` : this.#seatLabel(sourceCard?.ownerSeatId),
+        sourceCard,
+        faceCard
+      };
+      // Send can precede payment. Wait for the action on this exact
+      // stack object. Legacy logs and one-batch casts remain immediate.
+      if (update.update === 'GameStateUpdate_Send') this.pendingCasts.set(castId, { event, links: [] });
+      else this.#addEvent(event);
+    }
+    for (const a of annotations) {
+      const types = [a.type].flat();
+      const action = types.includes('AnnotationType_UserActionTaken');
+      if (!action && !types.includes('AnnotationType_ResolutionStart')) continue;
+      for (const id of action ? (a.affectedIds || []).map(Number) : [Number(a.affectorId)]) {
+        const pending = this.pendingCasts.get(id);
+        if (!pending) continue;
+        this.pendingCasts.delete(id);
+        this.#addEvent(pending.event);
+        this.state.reviewEvents.push(...pending.links);
+      }
     }
   }
 
@@ -739,6 +802,9 @@ class ArenaLogParser extends EventEmitter {
     this.state.exile = localSeat ? this.#cardsInZone('ZoneType_Exile', localSeat) : [];
     this.state.battlefield = this.#cardsInZone('ZoneType_Battlefield');
     this.state.stack = this.#cardsInZone('ZoneType_Stack');
+    for (const card of this.state.stack) {
+      if (this.pendingCasts.has(card.instanceId)) card.pendingCast = true;
+    }
 
     const known = new Map();
     for (const object of this.objects.values()) {
