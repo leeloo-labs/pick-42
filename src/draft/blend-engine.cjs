@@ -309,6 +309,10 @@ function inferDraftLane({
     }
   }
 
+  const pickTwo = normalizeFormat(format) === 'pick-two';
+  // Keep the actual pool margin separate. Trophy matches alone should not
+  // turn a small lead into a committed Pick Two lane.
+  for (const pair of pairScores) pair.poolScore = pair.score;
   const corpusContext = buildArchetypeContext({ pool, corpus: archetypeCorpus, setCode, format });
   if (corpusContext?.best?.colors?.length === 2) {
     const corpusKey = pairKey(corpusContext.best.colors);
@@ -329,6 +333,8 @@ function inferDraftLane({
   const marginConfidence = clamp(margin / 2.8, 0, 1);
   const colorConfidence = clamp(secondColorDepth / 2.5, 0, 1);
   const timingConfidence = clamp((pickIndex - 3) / 18, 0, 1);
+  const poolMargin = top.poolScore - Math.max(...pairScores.filter(pair => pair !== top).map(pair => pair.poolScore));
+  const established = !pickTwo || (pool.length >= 16 && top.cards >= pool.length / 2 && poolMargin >= 1.25);
   const confidence = clamp(
     evidenceConfidence * 0.27
       + marginConfidence * 0.32
@@ -336,12 +342,12 @@ function inferDraftLane({
       + timingConfidence * 0.16
       + (corpusMatches ? 0.12 : 0),
     0,
-    1
+    pickTwo ? Math.min(0.95, 0.35 + pool.length / 50, 0.58 + Math.max(0, poolMargin) / 10) : 1
   );
   // Do not let a handful of shared cards turn an early corpus match into
   // a lane (and off-lane penalties) before the pool supports both colors.
   const supported = pool.length >= 6 && secondColorDepth > 0 && confidence >= 0.55;
-  const automaticStatus = supported && pool.length >= 9 && top.score >= 5 && confidence >= 0.6
+  const automaticStatus = supported && established && pool.length >= 9 && top.score >= 5 && confidence >= 0.6
     ? 'committed'
     : (supported && top.score >= 2.25 ? 'leaning' : 'open');
   const automatic = {
@@ -476,7 +482,9 @@ function evaluateColorFit(card, context) {
     return {
       score: partial ? 28 : (profile.colors.length === 1 ? 10 : 8),
       classification: partial ? 'splash' : 'new-color',
-      reason: partial ? `adds ${newColors.join('/')} to the current plan` : `new color ${newColors.join('/')}`,
+      reason: partial ? `adds ${newColors.join('/')} to the current plan`
+        : newColors.some(color => context.weights?.[color] > 0) ? `${newColors.join('/')} outside current colors`
+        : `new color ${newColors.join('/')}`,
       colors: profile.colors,
       newColors
     };
@@ -604,6 +612,10 @@ function explicitSubtypeRequirements(rulesText) {
   }
   for (const match of text.matchAll(/\b(?:another|each)\s+([A-Z][A-Za-z'’-]+)/g)) {
     add(match[1], 'soft', 'for its typal payoff');
+    if (/^ tokens?\b/.test(text.slice(match.index + match[0].length))) {
+      const requirement = found.get(singularSubtype(match[1]));
+      if (requirement?.kind === 'soft') requirement.tokenOnly = true;
+    }
   }
   if (/\bEquip abilities? you activate\b/i.test(text)) {
     add('Equipment', 'soft', 'for its equip payoff');
@@ -627,10 +639,25 @@ function selfSupportsPayoff(card, requirement) {
   return false;
 }
 
+// Count producers once per physical card. An Officer creature is not
+// itself an Officer token, and an opponent's tokens are not our material.
+function tokenSubtypes(card) {
+  const tokens = new Set();
+  for (const match of String(card.rulesText || '').matchAll(/\b[Cc]reate\s+([^.;\n]*?)\bcreature tokens?\b/g)) {
+    if (/\bopponents?\s*$/i.test(card.rulesText.slice(0, match.index))) continue;
+    for (const name of match[1].match(/\b[A-Z][a-z][\w'’-]*\b/g) || []) tokens.add(name);
+  }
+  return tokens;
+}
+
 function analyzePoolSynergy(card, pool) {
+  const tokenCounts = new Map();
+  const produced = tokenSubtypes(card);
   const counts = new Map();
   for (const poolCard of pool) {
-    for (const subtype of creatureSubtypes(poolCard)) counts.set(subtype, (counts.get(subtype) || 0) + 1);
+    const tokens = tokenSubtypes(poolCard);
+    for (const type of tokens) tokenCounts.set(type, (tokenCounts.get(type) || 0) + 1);
+    for (const subtype of new Set([...creatureSubtypes(poolCard), ...tokens])) counts.set(subtype, (counts.get(subtype) || 0) + 1);
     if (/\bEquipment\b/i.test(String(poolCard.typeLine || ''))) counts.set('Equipment', (counts.get('Equipment') || 0) + 1);
     if (createsEquipmentToken(poolCard)) counts.set('Equipment', (counts.get('Equipment') || 0) + 1);
   }
@@ -640,7 +667,12 @@ function analyzePoolSynergy(card, pool) {
   let score = 0;
   let hardMissing = false;
   for (const requirement of requirements) {
-    const count = counts.get(requirement.subtype) || 0;
+    const count = (requirement.tokenOnly ? tokenCounts : counts).get(requirement.subtype) || 0;
+    if (requirement.kind === 'soft' && produced.has(requirement.subtype)) {
+      score += 1.5;
+      reasons.push({ score: 1.5, detail: 'creates its own ' + requirement.subtype + ' tokens' });
+      if (!count) continue;
+    }
     if (!count) {
       if (selfSupportsPayoff(card, requirement)) continue;
       const penalty = requirement.kind === 'hard' ? -20 : -7;
@@ -650,7 +682,8 @@ function analyzePoolSynergy(card, pool) {
     } else {
       const bonus = requirement.kind === 'hard' ? Math.min(4, 1.5 + count) : Math.min(6, count * 1.5);
       score += bonus;
-      reasons.push({ score: bonus, detail: `${count} ${requirement.subtype}${count === 1 ? '' : 's'} ${requirement.detail}` });
+      const material = requirement.subtype + (requirement.tokenOnly ? ' token source' : '');
+      reasons.push({ score: bonus, detail: `${count} ${material}${count === 1 ? '' : 's'} ${requirement.detail}` });
     }
   }
 
@@ -660,7 +693,7 @@ function analyzePoolSynergy(card, pool) {
   const reciprocal = new Map();
   for (const poolCard of pool) {
     for (const requirement of explicitSubtypeRequirements(poolCard.rulesText)) {
-      if (!candidateTraits.has(requirement.subtype)) continue;
+      if (!produced.has(requirement.subtype) && (requirement.tokenOnly || !candidateTraits.has(requirement.subtype))) continue;
       const key = `${requirement.subtype}:${requirement.kind}`;
       const previous = reciprocal.get(key) || { ...requirement, count: 0 };
       previous.count += 1;
@@ -1138,7 +1171,8 @@ function scoreDraftPack({
   });
   const inferredColorContext = inferColorContext(pool, packNumber, pickNumber, format);
   const laneIsEstablished = ['committed', 'locked'].includes(draftLane.status) && draftLane.colors?.length === 2;
-  const archetypeContext = buildArchetypeContext({
+  const stayOpen = draftLane.mode === 'stay-open';
+  const archetypeContext = stayOpen ? { available: false } : buildArchetypeContext({
     pool, corpus: archetypeCorpus, setCode, format,
     requiredColors: laneIsEstablished ? draftLane.colors : null
   });
@@ -1151,7 +1185,8 @@ function scoreDraftPack({
         confidence: Math.max(inferredColorContext.confidence, clamp((draftLane.confidence || 0) / 100, 0, 1)),
         established: true
       }
-    : inferredColorContext;
+    : { ...inferredColorContext, confidence: inferredColorContext.confidence *
+        (stayOpen ? 0 : normalizeFormat(format) === 'pick-two' ? clamp(pool.length / 30, 0.15, 0.65) : 1) };
 
   const curvePool = draftLane.status !== 'open' && draftLane.colors?.length === 2
     ? pool.filter(entry => cardPlayableInLane(entry, draftLane.colors).playable) : pool;
@@ -1371,40 +1406,105 @@ function scoreDraftPack({
   }));
 }
 
-// Pick Two events take two cards per pack. The second selection is not simply the
-// second-ranked row: the first pick joins the pool before the remainder is
-// re-scored, so lane pressure, curve, synergy, and duplicate effects apply.
-function recommendPickTwoPair({ recommendations, cards, pool = [], firstName = null, ...scoreArgs }) {
-  if (!Array.isArray(recommendations) || recommendations.length < 2) return null;
-  if (!Array.isArray(cards) || cards.length < 2) return null;
-  // firstName forces a specific card into the first slot to answer "if I take this,
-  // what pairs with it?"; only one physical copy leaves the pack, so a second copy
-  // of the same card remains a legal companion while self-pairing a single copy cannot happen.
-  const first = firstName
-    ? recommendations.find((card) => normalizeCardName(card.name) === normalizeCardName(firstName)) || null
-    : (recommendations.find((card) => card.eligible) || recommendations[0]);
-  if (!first) return null;
-  const firstKey = normalizeCardName(first.name);
-  const firstCard = cards.find((card) => normalizeCardName(card.name) === firstKey);
-  if (!firstCard) return null;
-  const remaining = cards.filter((card) => card !== firstCard);
-  if (!remaining.length) return null;
-  const followUps = scoreDraftPack({ ...scoreArgs, cards: remaining, pool: [...pool, firstCard] });
-  const second = followUps.find((card) => card.eligible) || followUps[0];
-  if (!second) return null;
-  const naiveSecond = recommendations.find((card) => card !== first && (card.eligible || !recommendations.some((entry) => entry.eligible)));
-  return {
-    first: { name: first.name, score: first.score, manaCost: first.manaCost || null, typeLine: first.typeLine || null },
-    second: {
-      name: second.name,
-      score: second.score,
-      manaCost: second.manaCost || null,
-      typeLine: second.typeLine || null,
-      reason: second.highlight || second.reasons?.find(reason => /^(17L |Untapped )/.test(reason)) || null,
-      outlook: second.pickOutlook?.label || null
-    },
-    secondDiffersFromList: Boolean(naiveSecond) && normalizeCardName(naiveSecond.name) !== normalizeCardName(second.name)
-  };
+// A pair is unordered. Re-score the rest of the pack once per physical
+// first pick, then average the two possible paths. This preserves the
+// conditional duplicate, curve and subtype effects without double-counting.
+function pairFit(a, b, pool, laneMode) {
+  const both = [a, b];
+  const playable = colors => both.every(card => cardPlayableInLane(card, colors).playable);
+  const shared = DRAFT_COLORS.find(color => playable([color]));
+  const lane = DRAFT_COLOR_PAIRS.find(pair => playable(pair.colors));
+  const colored = both.every(card => manaProfile(card).colors.length);
+  let score = 0;
+  let reason = 'Flexible colors';
+  if (!lane) {
+    score = -10;
+    reason = 'Needs more than two colors';
+  } else if (shared && colored) {
+    score = 3;
+    reason = 'Both fit ' + ({ W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' })[shared];
+  } else if (!shared) {
+    reason = 'Both fit ' + lane.name;
+    // These spells share a two-color base without an additional splash.
+    if (both.some(card => manaProfile(card).fixedColors.length === 2)) score = 2;
+  }
+  const reasons = [reason];
+  if (laneMode === 'stay-open' && pool.length >= 14) {
+    const colors = new Set(pool.flatMap(card => manaProfile(card).colors));
+    const extra = [...new Set(both.flatMap(card => manaProfile(card).fixedColors))].filter(c => !colors.has(c));
+    if (extra.length) {
+      score -= 4;
+      reasons.push('Adds ' + extra.join('/') + ' to the pool');
+    }
+  }
+  const fuels = (payoff, other) => /whenever you cast a noncreature spell|reveal a noncreature,? nonland card/i.test(payoff.rulesText)
+    && other.typeLine && !/\b(Creature|Land)\b/i.test(other.typeLine);
+  for (const [payoff, spell] of [[a, b], [b, a]]) {
+    if (!fuels(payoff, spell)) continue;
+    score += 4;
+    const name = payoff.name.split(',')[0];
+    reasons.push(/whenever you cast a noncreature spell/i.test(payoff.rulesText)
+      ? spell.name + ' triggers ' + name
+      : name + ' can find ' + spell.name);
+    break;
+  }
+  return { score, reasons };
+}
+
+function rankPickTwoPairs({ recommendations, cards, pool = [], firstName = null, ...scoreArgs }) {
+  if (!cards?.length || !recommendations?.length || cards.length <= 2) return [];
+  const ranked = recommendations.filter(card => card.eligible && !card.isBasicLand);
+  if (ranked.length < 2) return [];
+  const pinned = firstName && ranked.find(card => normalizeCardName(card.name) === normalizeCardName(firstName));
+  if (firstName && !pinned) return [];
+  if (pinned) ranked.unshift(...ranked.splice(ranked.indexOf(pinned), 1));
+  const after = new Map();
+  for (const first of ranked) {
+    const remaining = cards.filter((_, index) => index !== first.packIndex);
+    const follow = scoreDraftPack({ ...scoreArgs, cards: remaining, pool: [...pool, cards[first.packIndex]] });
+    // Translate back to original pack positions, even for identical copies.
+    after.set(first, new Map(follow.map(card => [card.packIndex + Number(card.packIndex >= first.packIndex), card])));
+  }
+  const describe = (card, result) => ({
+    name: card.name, manaCost: card.manaCost || null, typeLine: card.typeLine || null,
+    packIndex: card.packIndex, individual: card.score, score: result.score,
+    reason: result.highlight || null, outlook: result.pickOutlook?.label || null
+  });
+  const pairs = [];
+  for (let i = 0; i < ranked.length; i++) {
+    const a = ranked[i];
+    if (pinned && a !== pinned) break;
+    for (const b of ranked.slice(i + 1)) {
+      const ab = after.get(a).get(b.packIndex);
+      const ba = after.get(b).get(a.packIndex);
+      if (!ab?.eligible || !ba?.eligible) continue;
+      const fit = pairFit(a, b, pool, a.draftLane.mode);
+      const delta = rounded((ab.score - b.score + ba.score - a.score) / 2);
+      const reasons = [...fit.reasons];
+      const adjustments = ['duplicate', 'synergy', 'curve', 'color', 'archetype', 'lane'];
+      const changes = adjustments.map(key => ({
+        key, value: (ab.adjustments[key] - b.adjustments[key] + ba.adjustments[key] - a.adjustments[key]) / 2
+      })).sort((x, y) => Math.abs(y.value) - Math.abs(x.value));
+      const change = changes[0];
+      if (Math.abs(change.value) >= 0.5) {
+        const label = { duplicate: 'extra copy', synergy: 'synergy', color: 'color fit', curve: 'curve', archetype: 'trophy fit', lane: 'lane fit' };
+        reasons.push(signed(rounded(change.value)) + ' ' + label[change.key]);
+      }
+      // A large off-lane score must never jump an eligible locked pair.
+      const tier = Math.max(a.draftLane.tier + ab.draftLane.tier, b.draftLane.tier + ba.draftLane.tier);
+      pairs.push({
+        first: describe(a, a), second: describe(b, ab), tier,
+        score: rounded((a.score + ab.score + b.score + ba.score) / 2 + fit.score),
+        adjustment: fit.score, conditionalDelta: delta, reason: reasons.join(' · '),
+        secondDiffersFromList: b !== ranked.find(card => card !== a)
+      });
+    }
+  }
+  return pairs.sort((a, b) => a.tier - b.tier || b.score - a.score);
+}
+
+function recommendPickTwoPair(args) {
+  return rankPickTwoPairs(args)[0] || null;
 }
 
 module.exports = {
@@ -1429,6 +1529,7 @@ module.exports = {
   impactSampleConfidence,
   manaProfile,
   manaValue,
+  rankPickTwoPairs,
   recommendPickTwoPair,
   scoreDraftPack,
   strategyRoleScores,

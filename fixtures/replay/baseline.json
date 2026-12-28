@@ -609,18 +609,29 @@
         "pair": {
           "first": {
             "name": "Best body",
-            "score": 83,
             "manaCost": "{2}{W}",
-            "typeLine": "Creature — Human"
+            "typeLine": "Creature — Human",
+            "packIndex": 0,
+            "individual": 83,
+            "score": 83,
+            "reason": "+2.4 room for a 3-mana creature",
+            "outlook": null
           },
           "second": {
             "name": "Best body",
-            "score": 81.2,
             "manaCost": "{2}{W}",
             "typeLine": "Creature — Human",
+            "packIndex": 1,
+            "individual": 83,
+            "score": 81.2,
             "reason": "-0.7 duplicate: second copy slightly reduces deck diversity",
             "outlook": null
           },
+          "tier": 0,
+          "score": 167.2,
+          "adjustment": 3,
+          "conditionalDelta": -1.8,
+          "reason": "Both fit white · -1 curve",
           "secondDiffersFromList": false
         },
         "lane": {

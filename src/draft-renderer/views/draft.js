@@ -143,7 +143,8 @@ function leadReason(card) {
 }
 
 function renderHero() {
-  if (!model.recommendationGate.ready) return;
+  if (!model.recommendationGate.ready || (model.pickPair && rankingMode === 'contextual')
+    || (model.draftFormat === 'pick-two' && model.draft.pack.length === 2)) return;
   const card = chosenCard();
   if (!card) {
     setText('hero-score', '—');
@@ -155,10 +156,9 @@ function renderHero() {
   }
   const rank = rankingMode === 'raw' ? card.rawRank : card.contextualRank;
   const isTop = rank === 1;
-  const pairActive = Boolean(model.pickPair) && rankingMode === 'contextual';
-  setText('hero-rank-label', isTop ? (pairActive ? 'PICK 1' : 'PICK') : `#${rank}`);
+  setText('hero-rank-label', isTop ? 'PICK' : '#' + rank);
   setText('hero-kicker', isTop
-    ? (rankingMode === 'raw' ? 'TOP RAW CARD' : (pairActive ? 'TOP CONTEXTUAL PAIR' : (card.pickOutlook?.fallback ? 'BEST AVAILABLE FALLBACK' : 'TOP CONTEXTUAL PICK')))
+    ? (rankingMode === 'raw' ? 'TOP RAW CARD' : (card.pickOutlook?.fallback ? 'BEST AVAILABLE FALLBACK' : 'TOP CONTEXTUAL PICK'))
     : (rankingMode === 'raw' ? 'INSPECTING RAW RANK' : 'INSPECTING CONTEXTUAL RANK'));
   setText('hero-score', Number(rankingMode === 'raw' ? card.dataScore : card.score).toFixed(1));
   setText('hero-score-label', rankingMode === 'raw' ? 'RAW SCORE' : 'CONTEXT SCORE');
@@ -195,25 +195,6 @@ function renderHero() {
   byId('hero-17').parentElement.hidden = !hasLands;
   byId('hero-ut').parentElement.hidden = !hasUntapped;
 
-  const pairNode = byId('hero-pair');
-  const bandPair = pairActive ? model.pickPair : null;
-  if (bandPair) {
-    pairNode.hidden = false;
-    setText('hero-pair-eyebrow', 'PICK TWO · SECOND PICK');
-    setText('hero-pair-score', bandPair.second.score.toFixed(1));
-    setText('hero-pair-name', bandPair.second.name);
-    const pairMana = byId('hero-pair-mana');
-    pairMana.replaceChildren();
-    const pairPips = manaPipsElement(bandPair.second.manaCost);
-    if (pairPips) pairMana.append(pairPips);
-    const note = bandPair.second.reason
-      ? bandPair.second.reason
-      : (bandPair.second.outlook || '');
-    setText('hero-pair-note', `${bandPair.second.typeLine ? `${bandPair.second.typeLine} · ` : ''}${bandPair.secondDiffersFromList ? 'Rises above the list order once the first pick joins your pool' : (note || 'Scored with the first pick already in your pool')}`);
-    hydrateIcons(pairNode);
-  } else {
-    pairNode.hidden = true;
-  }
 }
 
 function showCardDetails(card, row) {
@@ -229,13 +210,6 @@ function showCardDetails(card, row) {
   if (!lines.length) lines.push('No usable rating for this card.');
   for (const line of lines) details.append(element('p', '', line));
   row.append(details);
-  if (model.pickPair && rankingMode === 'contextual' && card.eligible && card.name !== model.pickPair.first.name) {
-    window.draftCompanion.pickPairFor(card.name).then(pair => {
-      if (!details.isConnected || !pair) return;
-      details.append(element('strong', '', `With ${card.name} first · ${pair.second.name} second`));
-      if (document.activeElement === row) row.scrollIntoView({ block: 'nearest' });
-    }).catch(() => {});
-  }
 }
 
 function sourceStat(label, value, className) {
@@ -347,19 +321,93 @@ function setPrepAction(item, prep) {
   return actions;
 }
 
+function pinButton(card, compact = false) {
+  const pinned = pinnedPick === card.packIndex;
+  const button = element('button', compact ? 'pin-pick' : 'pair-choice');
+  button.type = 'button';
+  button.setAttribute('aria-pressed', String(pinned));
+  button.title = (pinned ? 'Unpin ' : 'Pin ') + card.name;
+  button.setAttribute('aria-label', button.title);
+  if (compact) button.textContent = pinned ? 'Unpin' : 'Pin';
+  else {
+    button.append(element('strong', '', card.name));
+    const cost = manaPipsElement(card.manaCost);
+    if (cost) button.append(cost);
+  }
+  button.addEventListener('click', event => {
+    event.stopPropagation();
+    pinnedPick = pinned ? null : card.packIndex;
+    renderRanking();
+    document.querySelector('.recommendations-panel').scrollTop = 0;
+    byId('pair-board').querySelector(pinned ? '.pair-choice' : '.unpin-pick')?.focus({ preventScroll: true });
+  });
+  return button;
+}
+
+function renderPairs(forced, ready) {
+  const host = byId('pair-board');
+  host.replaceChildren();
+  const options = model.pickPairs || [];
+  const includesPin = pair => pair.first.packIndex === pinnedPick || pair.second.packIndex === pinnedPick;
+  if (!options.some(includesPin)) pinnedPick = null;
+  const active = ready && rankingMode === 'contextual' && options.length;
+  host.hidden = !forced && !active;
+  if (host.hidden) return null;
+  if (forced) {
+    host.append(element('strong', '', 'Final two · both cards go into your pool'),
+      element('p', '', model.draft.pack.map(card => card.name).join(' + ')));
+    return null;
+  }
+
+  const pinned = model.recommendations.find(card => card.packIndex === pinnedPick);
+  const header = element('div', 'pair-heading');
+  header.append(element('strong', '', pinned ? 'Partners for ' + pinned.name : 'Pick two · pair scores'));
+  if (pinned) {
+    const clear = pinButton(pinned, true);
+    clear.classList.add('unpin-pick');
+    header.append(clear);
+  } else header.append(element('span', '', 'Click a card to pin it'));
+  host.append(header);
+  const seen = new Set();
+  let best = null;
+  for (const pair of options) {
+    if (pinned && !includesPin(pair)) continue;
+    const cards = [pair.first, pair.second];
+    const key = JSON.stringify(cards.map(c => c.name).sort());
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (pair.second.packIndex === pinnedPick) cards.reverse();
+    const row = element('div', best ? 'pair-option' : 'pair-option best-pair');
+    best ||= pair;
+    const score = element('span', 'pair-total', pair.score.toFixed(1));
+    score.title = 'Pair score · average of both pick orders, plus fit';
+    row.append(score, pinButton(cards[0]), element('span', 'pair-join', '+'), pinButton(cards[1]));
+    const fit = pair.adjustment ? signed(pair.adjustment) + ' pair fit' : '';
+    const note = element('small', '', [pair.reason, fit, ...new Set(cards.map(c => c.outlook))].filter(Boolean).join(' · '));
+    note.title = 'Individual scores ' + cards.map(c => c.individual.toFixed(1)).join(' + ')
+      + ' · average change from taking both ' + pair.conditionalDelta + ' · pair fit ' + pair.adjustment;
+    row.append(note);
+    host.append(row);
+    if (seen.size === 3) break;
+  }
+  return best;
+}
+
 function renderRanking() {
   const list = byId('ranking-list');
   list.replaceChildren();
   const hasCards = model.recommendations.length > 0;
   const onlyCard = model.recommendations.length === 1;
   const ready = model.recommendationGate.ready;
-  byId('hero-card').hidden = !hasCards || !ready || onlyCard;
+  const forced = model.draftFormat === 'pick-two' && model.draft.pack.length === 2;
+  const pair = renderPairs(forced, ready);
+  byId('hero-card').hidden = !hasCards || !ready || onlyCard || forced || Boolean(pair);
   list.parentElement.style.scrollPaddingTop = (byId('hero-card').offsetHeight + 14) + 'px';
-  byId('coverage-gate').hidden = !hasCards || ready;
+  byId('coverage-gate').hidden = !hasCards || ready || forced;
   setText('coverage-gate-message', model.recommendationGate.message);
   setText('coverage-gate-count', `${model.recommendationGate.coveredByAny} / ${model.recommendationGate.total} rated`);
-  setText('list-title', onlyCard ? 'LAST CARD' : ready ? 'PACK RANKING' : 'PACK CONTENTS');
-  setText('list-context', ready
+  setText('list-title', pair ? 'INDIVIDUAL SCORES' : onlyCard ? 'LAST CARD' : ready ? 'PACK RANKING' : 'PACK CONTENTS');
+  setText('list-context', pair ? 'BEFORE EITHER PICK' : ready
     ? (rankingMode === 'raw' ? 'IN A VACUUM' : 'LANE + ACTIVE POOL')
     : 'UNRANKED · MISSING DATA');
   const sealed = Boolean(model.draft.isSealed);
@@ -372,7 +420,7 @@ function renderRanking() {
   } else if (!sealed) {
     setText('empty-pack-detail', 'Following Arena. Your next pack will appear here.');
   }
-  byId('ranking-lens').hidden = !hasCards || !ready || onlyCard;
+  byId('ranking-lens').hidden = !hasCards || !ready || onlyCard || forced;
   byId('fix-ratings').hidden = model.recommendationGate.kind === 'identity';
   byId('empty-prep').hidden = sealed || complete;
   setText('sealed-open-decks', sealed ? 'View Sealed builds' : 'View decks');
@@ -390,15 +438,15 @@ function renderRanking() {
     setText('waiting-pack-detail', pickNumber < lastPick ? `Waiting for pick ${pickNumber + 1}`
       : packNumber < 3 ? `Waiting for pack ${packNumber + 1}` : 'Waiting for the draft pool');
   }
-  document.querySelector('.list-heading').hidden = !hasCards;
+  document.querySelector('.list-heading').hidden = !hasCards || forced;
+  if (forced) return;
 
   activeRecommendations().forEach((card, index) => {
     const impactKind = card.metrics.impactFlag?.kind || '';
     const cardIsLand = /\bLand\b/i.test(card.typeLine || '');
-    const pairRole = rankingMode === 'contextual' && model.pickPair
-      ? (card.name === model.pickPair.first.name ? 'pair-first' : (card.name === model.pickPair.second.name ? 'pair-second' : ''))
-      : '';
-    const row = element('article', `rank-row tone-${cardTone(card, cardIsLand)} ${pairRole} ${card.eligible ? '' : 'unranked'} ${chosenCard()?.name === card.name ? 'selected' : ''} ${impactKind ? `impact-${impactKind}` : ''}`);
+    const paired = pair && [pair.first.packIndex, pair.second.packIndex].includes(card.packIndex);
+    const pairRole = paired ? 'in-pair' : '';
+    const row = element('article', `rank-row tone-${cardTone(card, cardIsLand)} ${pairRole} ${card.eligible ? '' : 'unranked'} ${!pair && chosenCard()?.name === card.name ? 'selected' : ''} ${impactKind ? `impact-${impactKind}` : ''}`);
     applyDeckManaStyle(row, card, cardIsLand);
     row.tabIndex = 0;
     const hasRank = ready && (rankingMode === 'raw' ? card.dataScore !== null : card.eligible);
@@ -409,7 +457,7 @@ function renderRanking() {
     if (rankingMode === 'contextual' && model.synergies?.byCard[card.name]?.length) {
       title.append(synergyBadge(card.name, model.synergies.byCard[card.name]));
     }
-    if (card.metrics.impactFlag && (onlyCard || card !== chosenCard())) {
+    if (card.metrics.impactFlag && (pair || onlyCard || card !== chosenCard())) {
       const flag = element('span', 'impact-flag');
       configureImpactFlag(flag, card, true);
       title.append(flag);
@@ -419,14 +467,7 @@ function renderRanking() {
       configureOutlookFlag(flag, card);
       title.append(flag);
     }
-    if (rankingMode === 'contextual' && model.pickPair && card.name === model.pickPair.first.name) {
-      title.append(element('span', 'pair-flag', '1ST PICK'));
-    }
-    if (rankingMode === 'contextual' && model.pickPair && card.name === model.pickPair.second.name) {
-      const flag = element('span', 'pair-flag', '2ND PICK');
-      flag.title = `Best second selection once ${model.pickPair.first.name} joins your pool`;
-      title.append(flag);
-    }
+    if (pair && card.eligible) title.append(pinButton(card, true));
     const detail = !ready ? card.typeLine : leadReason(card);
     const detailNode = element('span', 'rank-card-detail');
     const detailPips = manaPipsElement(card.manaCost);

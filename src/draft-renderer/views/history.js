@@ -52,9 +52,15 @@ function renderDecisionDetail(record) {
   header.append(bookmark); host.append(header);
   host.append(element('p', 'history-meta', `${record.demo ? 'Sample · ' : ''}${record.setCode || 'Unknown set'} · ${record.format} · ${new Date(record.observedAt).toLocaleString()}`));
   host.append(element('p', '', `Recorded selection: ${record.actual?.length ? record.actual.map((card) => card.name).join(' + ') : 'not yet observed in Arena’s pool'}.`));
+  if (record.forced === true && record.pickCount === 2 && record.pack?.length === 2) {
+    host.append(element('p', '', 'Final two cards · no choice between pairs.'));
+    return;
+  }
+  if (Number.isFinite(record.pair?.score)) host.append(element('p', 'history-meta',
+    'Pair score ' + record.pair.score.toFixed(1) + ' · ' + record.pair.reason));
   host.append(element('p', '', `Recorded advice: ${record.recommended?.length ? record.recommended.join(' + ') : 'rankings paused'}.`));
   host.append(element('p', 'history-gate', record.gate.message));
-  if (record.pair) host.append(element('p', 'history-meta', `Pick Two: ${record.pair.second.name} was evaluated after adding ${record.pair.first.name}, with a second-pick score of ${Number(record.pair.second.score).toFixed(1)}. The comparison below uses individual scores before either pick.`));
+  if (record.pair && !Number.isFinite(record.pair.score)) host.append(element('p', 'history-meta', `Pick Two: ${record.pair.second.name} was evaluated after adding ${record.pair.first.name}, with a second-pick score of ${Number(record.pair.second.score).toFixed(1)}. The comparison below uses individual scores before either pick.`));
   const cards = record.recommendations || [];
   if (!comparisonNames) {
     const first = record.recommended?.[0] || cards[0]?.name;

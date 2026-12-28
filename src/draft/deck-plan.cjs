@@ -17,6 +17,8 @@ function planRoles(card, setCode, payable) {
   const outlet = /(?:^|[.,:\n—]\s*|you may )sacrifice (?:another |an? )(?:creature|permanent)\s*[:,.]|target creature you control [^.]+\. Then sacrifice it\b/i;
   return {
     spell,
+    noncreature: !creature && !/\bLand\b/i.test(card.typeLine),
+    noncreaturePayoff: /whenever you cast a noncreature spell|reveal a noncreature,? nonland card/i.test(text),
     adventure: Boolean(adventure),
     playableAdventure,
     spellPayoff: /\bwhenever you cast (?:an? |your (?:first|second) )?instant or sorcery spell\b/i.test(text),
@@ -35,7 +37,7 @@ function planRoles(card, setCode, payable) {
 // One entry per physical card. An Adventure contributes an optional cast,
 // never an extra spell slot, and a payoff cannot provide its own support.
 function planCounts(cards) {
-  const counts = { spell: 0, adventure: 0, playableAdventure: 0, spellPayoff: 0, bigSpellPayoff: 0, bigSpell: 0, earlyAttacker: 0,
+  const counts = { noncreature: 0, noncreaturePayoff: 0, spell: 0, adventure: 0, playableAdventure: 0, spellPayoff: 0, bigSpellPayoff: 0, bigSpell: 0, earlyAttacker: 0,
     outlet: 0, temporaryTheft: 0, celebration: 0, multiplePermanents: 0 };
   for (const { roles } of cards) {
     for (const key of Object.keys(counts)) if (roles[key]) counts[key]++;
@@ -51,6 +53,9 @@ function describePlan(counts) {
   if (supportsSpells(counts)) {
     const extra = counts.playableAdventure ? ' plus ' + counts.playableAdventure + ' on-color Adventure' + (counts.playableAdventure === 1 ? '' : 's') : '';
     return 'Spells · ' + counts.spell + ' instants and sorceries' + extra + ' support ' + counts.spellPayoff + ' cast triggers.';
+  }
+  if (counts.noncreaturePayoff >= 2 && counts.noncreature >= 7) {
+    return 'Spells · ' + counts.noncreature + ' noncreature spells support ' + counts.noncreaturePayoff + ' payoffs.';
   }
   if (counts.temporaryTheft && counts.outlet) return 'Temporary control · ' + counts.outlet + ' creature sacrifice outlet' + (counts.outlet === 1 ? '' : 's');
   if (counts.earlyAttacker >= 8) return 'Early pressure · ' + counts.earlyAttacker + ' potential attackers at three mana or less';
@@ -74,6 +79,10 @@ function planFit(card, counts) {
   } else if (r.outlet && counts.temporaryTheft) {
     add(2, 'can sacrifice a borrowed creature');
   }
+  if (r.noncreaturePayoff) add(Math.max(-3, Math.min(5, counts.noncreature - 5)),
+    counts.noncreature + ' other noncreature spells');
+  if (r.noncreature && counts.noncreaturePayoff) add(Math.min(2, counts.noncreaturePayoff),
+    'supports ' + counts.noncreaturePayoff + ' noncreature spell payoff' + (counts.noncreaturePayoff === 1 ? '' : 's'));
   if (r.spellPayoff) {
     const density = counts.spell + 0.5 * counts.playableAdventure;
     const bonus = Math.min(10, Math.max(-4, Math.round((density - 5) * 1.5)));

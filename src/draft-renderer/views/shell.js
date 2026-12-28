@@ -18,7 +18,7 @@ function renderStatus() {
   const conflicts = Object.entries(model.sources).filter(([, source]) => source.kind === 'mismatch')
     .map(([key]) => (key === 'seventeenLands' ? '17Lands' : 'Untapped') + ' import does not match this set');
   const summary = [...conflicts, ...sources.map(source => source.label)].join(' · ');
-  const rated = `${gate.coveredByAny}/${gate.total} rated`;
+  const rated = gate.coveredByAny + '/' + gate.total + (model.draftFormat === 'pick-two' && model.draft.pack.length > gate.total ? ' nonbasics rated' : ' rated');
   const bySource = gate.bySource || {};
   const single = bySource.seventeenLands && !bySource.untapped ? '17Lands only'
     : bySource.untapped && !bySource.seventeenLands ? 'Untapped only' : '';
@@ -46,6 +46,8 @@ function renderStatus() {
   setText('welcome-title', loading ? 'Checking Arena…' : log.snapshot ? 'Log snapshot loaded'
     : connected ? 'Following Arena' : reconnect ? 'Reconnect to Arena' : web ? 'Connect to Arena' : 'Waiting for Arena');
   setText('welcome-detail', loading ? model.status.message : log.snapshot ? 'Drop Player.log again to refresh your event.'
+    : connected && model.draftFormat === 'pick-two' && model.draft.draftId
+      ? (model.draft.setCode || '') + ' · Pick Two Draft detected. Waiting for the first pack.'
     : connected ? 'Open a Draft or Sealed event in Arena. Pick 42 will follow the event and load matching ratings automatically.'
     : reconnect ? 'Allow access to your saved Player.log to continue following Arena.'
     : web ? `Drag Player.log here to follow your draft. ${mac ? 'In Finder, press ⇧⌘G and paste this path.' : 'Find the file in your Arena log folder.'}`
@@ -269,6 +271,7 @@ function render() {
   if (lastRound !== round) {
     lastRound = round;
     selectedName = null;
+    pinnedPick = null;
     document.querySelector('.recommendations-panel').scrollTop = 0;
   }
   const complete = model.draft.isSealed || model.demo?.done ||

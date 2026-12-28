@@ -3,6 +3,7 @@
 const {
   inferDraftLane,
   manaValue,
+  rankPickTwoPairs,
   recommendPickTwoPair,
   scoreDraftPack
 } = require('../draft/blend-engine.cjs');
@@ -226,7 +227,7 @@ function createDraftCompanion({
     // Rating arrays are replaced on import. A repeated render can therefore
     // skip deck construction without serializing several hundred ratings.
     const archetypeCorpus = corpusStore.corpus();
-    const cacheKey = JSON.stringify([draftScopeId(), pool, draftState.setCode, draftState.format, preferredLane?.colors, preferredLane?.label]);
+    const cacheKey = JSON.stringify([draftScopeId(), pool, draftState.setCode, draftState.format, preferredLane?.colors, preferredLane?.label, preferredLane?.mode]);
     if (buildCache?.key === cacheKey && buildCache.archetypeCorpus === archetypeCorpus && buildCache.seventeenLands === activeSources.seventeenLands
       && buildCache.untapped === activeSources.untapped) return buildCache.builds;
     const builds = buildLimitedDecks({
@@ -516,13 +517,15 @@ function createDraftCompanion({
       outlook: card.pickOutlook
     }));
     const pickCount = normalizeFormat(draftState.format) === 'pick-two' ? 2 : 1;
-    const pair = gate.ready && pickCount === 2 ? recommendPickTwoPair({ recommendations: ranked, cards: draftState.pack, ...args }) : null;
+    const forced = pickCount === 2 && draftState.pack.length === 2;
+    const pair = gate.ready && pickCount === 2 && !forced ? recommendPickTwoPair({ recommendations: ranked, cards: draftState.pack, ...args }) : null;
     decisionHistory.capture({
       draftId: draftState.draftId, setCode: draftState.setCode, format: draftState.format,
       packNumber: draftState.packNumber, pickNumber: draftState.pickNumber, demo: sessionMode === 'demo', pickCount,
       pack: draftState.pack.map(compactCard), pool: draftState.pool.map(compactCard), excluded: args.excludedPoolNames,
       lane: args.lane, gate, recommendations, pair,
-      recommended: !gate.ready ? [] : pair ? [pair.first.name, pair.second.name] : ranked.filter((card) => card.eligible).slice(0, 1).map((card) => card.name),
+      forced,
+      recommended: !gate.ready || forced ? [] : pair ? [pair.first.name, pair.second.name] : ranked.filter((card) => card.eligible).slice(0, 1).map((card) => card.name),
       sources: { seventeenLands: fingerprint(args.seventeenLands), untapped: fingerprint(args.untapped), corpus: fingerprint(args.archetypeCorpus) }
     });
   }
@@ -586,7 +589,7 @@ function createDraftCompanion({
     const modelingPool = activeDraftPool();
     const excludedNames = [...activePoolExclusions()];
     const draftLane = currentDraftLane();
-    const recommendations = scoreDraftPack({
+    const scoring = {
       cards: draftState.pack,
       seventeenLands: activeSources.seventeenLands,
       untapped: activeSources.untapped,
@@ -599,30 +602,18 @@ function createDraftCompanion({
       setCode: draftState.setCode,
       format: draftState.format,
       lane: draftLane
-    });
+    };
+    const recommendations = scoreDraftPack(scoring);
     const deckBuilds = currentDeckBuilds(draftLane);
     const activeCorpus = corpusStore.corpus();
     const corpusMatch = activeCorpus
       ? summarizeArchetypeCorpus(activeCorpus, { setCode: draftState.setCode, format: draftState.format })
       : { deckCount: 0, trophyCount: 0, archetypeCount: 0, archetypes: [], setCodes: [], formats: [] };
     const gate = recommendationGate(recommendations);
-    const pickPair = gate.ready && normalizeFormat(draftState.format) === 'pick-two'
-      ? recommendPickTwoPair({
-          recommendations,
-          cards: draftState.pack,
-          seventeenLands: activeSources.seventeenLands,
-          untapped: activeSources.untapped,
-          archetypeCorpus: corpusStore.corpus(),
-          pool: modelingPool,
-          excludedPoolNames: excludedNames,
-          packNumber: draftState.packNumber,
-          pickNumber: draftState.pickNumber,
-          draftId: draftScopeId(),
-          setCode: draftState.setCode,
-          format: draftState.format,
-          lane: draftLane
-        })
-      : null;
+    const pickPairs = gate.ready && normalizeFormat(draftState.format) === 'pick-two'
+      ? rankPickTwoPairs({ recommendations, ...scoring })
+      : [];
+    const pickPair = pickPairs[0] || null;
     return {
       decisionHistory: { entries: decisionHistory.list(), maxDrafts: decisionHistory.maxDrafts },
       synergies: spotInteractions({ draft: draftState, pool: modelingPool, excludedNames, builds: deckBuilds, prepFormat, prepSet: currentSet.code }),
@@ -632,6 +623,7 @@ function createDraftCompanion({
       deckBuilds,
       selectedBuildId,
       pickPair,
+      pickPairs,
       recommendationGate: gate,
       poolSummary: {
         ...poolSummary(modelingPool),
@@ -747,6 +739,7 @@ function createDraftCompanion({
     },
     choosePickNames: (count) => {
       if (count === 2) {
+        if (draftState.pack.length === 2) return draftState.pack.map(card => card.name);
         const pair = pickPairFor(null);
         return pair ? [pair.first.name, pair.second.name] : [];
       }

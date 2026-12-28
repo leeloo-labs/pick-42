@@ -239,6 +239,7 @@ function renderDeckBuilder() {
     const tab = element('button', `deck-tab ${entry.id === build?.id ? 'active' : ''}`);
     const copy = element('span');
     copy.append(element('strong', '', entry.name), element('small', '', entry.label));
+    if (entry.manaNote) tab.title = entry.manaNote + ' · Build scores compare spells';
     tab.disabled = !entry.available;
     tab.append(copy, element('span', '', !entry.available ? `${entry.shortage} spells short` : entry.score === null ? '—' : entry.score.toFixed(1)));
     tab.addEventListener('click', () => {
@@ -265,7 +266,10 @@ function renderDeckBuilder() {
 
   setText('deck-name', build.name);
   setText('deck-label', build.label);
-  setText('deck-description', build.gamePlan || build.description);
+  const riskier = build.manaNote && build === builds[0] && build.score !== null && !build.mana.warnings.length
+    && builds.find(other => other.mana.warnings.length && other.score > build.score);
+  const selection = riskier ? riskier.name + ' scores higher but misses mana targets.' : '';
+  setText('deck-description', [build.gamePlan || build.description, selection].filter(Boolean).join(' '));
   setText('deck-score', build.score === null ? '—' : build.score.toFixed(1));
   setText('deck-evidence', build.evidence?.label || '');
   const constructionNotes = byId('deck-construction-notes');

@@ -391,3 +391,20 @@ test('pool curve excludes Edgewall Inn and counts X as zero for Song of Totentan
   assert.equal(summary.total, 2);
   assert.deepEqual(summary.curve, { 1: 1, 2: 0, 3: 0, 4: 0, '5+': 0 });
 });
+
+test('forced Pick Two rounds record the actual two cards without inventing a recommendation', () => {
+  const { companion } = session();
+  companion.startDemo('pick-two');
+  for (let n = 0; n < 6; n++) companion.advanceDemo();
+  const model = companion.viewModel();
+  assert.equal(model.draft.pack.length, 2);
+  assert.deepEqual(model.pickPairs, []);
+  assert.equal(model.pickPair, null);
+  const id = model.decisionHistory.entries.find(entry => entry.pickNumber === 7).id;
+  companion.advanceDemo();
+  const forced = companion.decisionDetails(id);
+  assert.equal(forced.forced, true);
+  assert.deepEqual(forced.recommended, []);
+  assert.equal(forced.actual.length, 2);
+  assert.equal(companion.viewModel().draft.packNumber, 2);
+});

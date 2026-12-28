@@ -1,6 +1,6 @@
 'use strict';
 
-const { buildArchetypeContext, trophyCopies } = require('./archetype-corpus.cjs');
+const { buildArchetypeContext, trophyCopies, normalizeFormat } = require('./archetype-corpus.cjs');
 const { normalizeCardName } = require('./csv.cjs');
 const { planRoles, planCounts, supportsSpells, describePlan, planFit } = require('./deck-plan.cjs');
 const {
@@ -381,9 +381,16 @@ function colorDemand(selected, archetype) {
 
   for (const card of selected) {
     const profile = manaProfile(card);
-    for (const color of profile.fixedColors) {
-      if (!(color in demand)) continue;
-      const pips = profile.fixedPips[color];
+    // When only one half of a hybrid symbol is playable, it is a
+    // required pip in this deck. Never count a flexible pip twice.
+    const required = { ...profile.fixedPips };
+    for (const group of profile.hybridGroups) {
+      const available = group.filter(color => color in demand);
+      if (available.length === 1) required[available[0]]++;
+    }
+    for (const color of archetype.colors) {
+      const pips = required[color];
+      if (!pips) continue;
       const timingWeight = card.manaValue <= 2 ? 1.5 : (card.manaValue === 3 ? 1.25 : 1);
       demand[color] += pips * timingWeight;
       coloredCards[color] += 1;
@@ -427,7 +434,8 @@ function allocateLands(selected, draftedLands, archetype, landCount) {
   const targets = {};
   for (const color of archetype.colors) {
     if (archetype.splashColors.includes(color)) {
-      targets[color] = demand.coloredCards[color] ? clamp(demand.coloredCards[color] + 2, 3, 5) : 0;
+      targets[color] = demand.doublePips[color] ? 7 : demand.earlyCards[color] ? 6
+        : demand.coloredCards[color] ? clamp(demand.coloredCards[color] + 2, 3, 5) : 0;
     } else if (demand.doublePips[color] >= 2) targets[color] = 9;
     else if (demand.earlyCards[color] >= 4) targets[color] = 8;
     else if (demand.earlyCards[color] >= 2) targets[color] = 7;
@@ -436,10 +444,14 @@ function allocateLands(selected, draftedLands, archetype, landCount) {
 
   const basics = Object.fromEntries(archetype.colors.map((color) => [color, Math.max(0, targets[color] - nonbasicSources[color])]));
   const totalRequested = () => Object.values(basics).reduce((total, count) => total + count, 0);
+  // Spread a deficit across colors before repeatedly cutting one color
+  // below its target. Break ties by the deck's weighted pip demand.
+  const relativeSupply = color => (basics[color] + nonbasicSources[color]) / Math.max(1, targets[color]);
   while (totalRequested() > basicSlots) {
     const reducible = archetype.colors
       .filter((color) => basics[color] > (archetype.splashColors.includes(color) ? 3 : 5))
-      .sort((a, b) => (targets[b] - demand.demand[b]) - (targets[a] - demand.demand[a]) || basics[b] - basics[a]);
+      .sort((a, b) => relativeSupply(b) - relativeSupply(a)
+        || (targets[b] - demand.demand[b]) - (targets[a] - demand.demand[a]) || basics[b] - basics[a]);
     const color = reducible[0] || archetype.colors.slice().sort((a, b) => basics[b] - basics[a])[0];
     basics[color] -= 1;
   }
@@ -458,7 +470,7 @@ function allocateLands(selected, draftedLands, archetype, landCount) {
   const sources = Object.fromEntries(archetype.colors.map((color) => [color, basics[color] + nonbasicSources[color]]));
   const warnings = archetype.colors
     .filter((color) => sources[color] < targets[color])
-    .map((color) => `${sources[color]} ${color} sources for a ${targets[color]}-source target`);
+    .map((color) => `${sources[color]} ${color} sources · target ${targets[color]}`);
   return { lands, sources, targets, demand: demand.demand, warnings };
 }
 
@@ -581,9 +593,9 @@ function pairArchetype(pair, preferredLane, position = 0) {
   };
 }
 
-function splashArchetype(pool, basePair) {
+function splashArchetype(pool, basePair, requestedColor = null) {
   const candidates = COLOR_ORDER
-    .filter((color) => !basePair.colors.includes(color))
+    .filter((color) => !basePair.colors.includes(color) && (!requestedColor || color === requestedColor))
     .map((color) => {
       const colors = [...basePair.colors, color];
       const additions = pool.filter((card) => !isLand(card) && canPlay(card, colors) && !canPlay(card, basePair.colors));
@@ -667,6 +679,47 @@ function buildSealedDecks(options) {
   return builds.slice(0, 3);
 }
 
+function buildPickTwoDecks(options) {
+  const { pool, preferredLane } = options;
+  const locked = preferredLane?.status === 'locked';
+  const preference = preferredLane?.mode === 'stay-open' ? null : preferredLane;
+  const plans = inferDeckArchetypes(pool, preference);
+  const bases = plans.filter(plan => !plan.splashColors.length);
+  if (!bases.length) return [];
+  const candidates = [...bases];
+  // A deep second color pair may still be two or three spells short.
+  // Compare each possible splash for both bases, not just the largest pile.
+  if (preferredLane?.mode !== 'lock-no-splash') {
+    for (const base of bases.slice(0, locked ? 1 : 2)) {
+      for (const color of COLOR_ORDER.filter(color => !base.colors.includes(color))) {
+        const splash = splashArchetype(pool, base, color);
+        if (splash && !candidates.some(plan => plan.id === splash.id)) candidates.push(splash);
+      }
+    }
+  }
+  const builds = candidates.map(archetype => buildOne({ ...options, archetype }));
+  const matchesLock = build => locked && build.baseColors.join() === bases[0].colors.join();
+  const shortage = build => Object.entries(build.mana.targets).reduce((total, [color, target]) =>
+    total + Math.max(0, target - build.mana.sources[color]), 0);
+  // A construction score describes the spells. Prefer a complete plan
+  // meeting its source targets before breaking ties on that score.
+  builds.sort((a, b) => Number(b.available) - Number(a.available)
+    || Number(matchesLock(b)) - Number(matchesLock(a))
+    || Number(b.score !== null) - Number(a.score !== null)
+    || shortage(a) - shortage(b)
+    || (b.score ?? 0) - (a.score ?? 0));
+  return builds.filter(build => !build.splashColors.length || (build.score !== null
+    && build.mainDeck.some(card => card.splashBurden > 0))).slice(0, 3).map((build, index) => {
+    const short = Object.entries(build.mana.targets).filter(([color, target]) => build.mana.sources[color] < target)
+      .map(([color, target]) => color + ' ' + build.mana.sources[color] + '/' + target);
+    const manaNote = short.length ? 'Short on sources · ' + short.join(' · ') : 'Mana targets met';
+    const label = index === 0 && build.available && !short.length
+      ? (matchesLock(build) ? 'LOCKED LANE' : 'MANA TARGETS MET')
+      : short.length ? 'SHORT · ' + short.join(' · ') : build.label;
+    return { ...build, label, manaNote };
+  });
+}
+
 function buildLimitedDecks({ pool = [], seventeenLands = [], untapped = [], preferredLane = null, format = null, setCode = null, archetypeCorpus = null }) {
   const options = { pool, seventeenLands, untapped, preferredLane, format, setCode, archetypeCorpus };
   if (pool.filter((card) => !isBasicLand(card)).length < 23) return [];
@@ -674,6 +727,7 @@ function buildLimitedDecks({ pool = [], seventeenLands = [], untapped = [], pref
     if (pool.some((card) => /^Arena card \d+$/.test(card.name) || !card.typeLine)) return [];
     return buildSealedDecks(options);
   }
+  if (normalizeFormat(format) === 'pick-two') return buildPickTwoDecks(options);
   return inferDeckArchetypes(pool, preferredLane).map((archetype) => buildOne({ ...options, archetype }));
 }
 

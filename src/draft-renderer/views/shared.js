@@ -9,6 +9,7 @@
 
 let model = null;
 let selectedName = null;
+let pinnedPick = null;
 let selectedBuildId = null;
 let activeView = 'draft';
 let rankingMode = 'contextual';

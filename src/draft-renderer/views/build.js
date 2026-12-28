@@ -122,7 +122,8 @@ function renderBuildOverlay() {
   for (const entry of builds) {
     const tab = element('button', entry.id === build?.id ? 'active' : '');
     tab.type = 'button';
-    tab.append(element('strong', '', entry.name), element('span', '', entry.score === null ? '—' : entry.score.toFixed(1)));
+    if (entry.manaNote) tab.title = entry.manaNote;
+    tab.append(element('strong', '', entry.name + (entry.manaNote && entry.mana.warnings.length ? ' ⚠' : '')), element('span', '', entry.score === null ? '—' : entry.score.toFixed(1)));
     tab.addEventListener('click', () => {
       selectedBuildId = entry.id;
       renderDeckBuilder();
@@ -137,7 +138,7 @@ function renderBuildOverlay() {
   const evidence = build.evidence;
   setText('build-label', evidence ? `${evidence.label.split(' · ')[0]} · ${evidence.rated}/${evidence.total} spells rated` : build.label);
   byId('build-label').title = [build.label, evidence?.label].filter(Boolean).join(' · ');
-  setText('build-stability', build.mana.stability);
+  setText('build-stability', build.manaNote && build.mana.warnings.length ? build.label : build.mana.stability);
   byId('build-stability').className = `build-stability ${build.mana.warnings.length ? 'warning' : ''}`;
   const recipe = currentRecipe(build);
   const total = recipe.tasks.length;
