@@ -49,6 +49,7 @@ function normalizedHeader(value) {
   return String(value || '')
     .toLowerCase()
     .replace(/[%#]/g, '')
+    .replace(/δ/g, ' delta ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
@@ -87,4 +88,4 @@ function normalizeCardName(name) {
     .toLowerCase();
 }
 
-module.exports = { normalizeCardName, numberValue, parseCsv, percentValue, readColumn };
+module.exports = { normalizeCardName, normalizedHeader, numberValue, parseCsv, percentValue, readColumn };

@@ -3,46 +3,63 @@
 // Shell chrome: status bar, view switching, source menus, corpus dialog, and the render orchestrator.
 
 function renderStatus() {
-  byId('status-dot').className = `status-dot ${model.status?.kind || ''}`;
-  setText('status-message', model.status?.message || 'Ready');
+  const demo = model.sessionMode === 'demo';
+  const log = model.arenaLog || {};
+  const connected = model.sessionMode === 'live' && log.path && !log.snapshot;
   const gate = model.recommendationGate;
-  const draftedTotal = model.poolSummary?.draftedTotal || 0;
-  setText('coverage-label', gate.total
-    ? (gate.kind === 'partial'
-      ? `PARTIAL DATA · ${gate.coveredByAny} / ${gate.total} rated · ${gate.coveredByBoth} / ${gate.total} both sources`
-      : `${model.sessionMode === 'demo' ? 'SAMPLE · ' : ''}${gate.coveredByBoth} / ${gate.total} draftable cards covered by both sources`)
-    : (draftedTotal ? `No active pack · ${draftedTotal} cards drafted` : 'Waiting for a draft pack'));
+  const loading = model.status.kind === 'loading';
+  const problem = model.status.kind === 'error';
+  const liveLabel = log.snapshot ? 'Snapshot' : connected ? 'Following Arena' : 'Connect Arena';
+  setText('source-log-label', demo ? 'Sample draft' : liveLabel);
+  byId('choose-log').title = log.path || 'Arena connection';
+  byId('choose-log').classList.toggle('connected', Boolean(connected));
+  byId('status-dot').className = 'status-dot ' + model.status.kind;
+  const sources = Object.values(model.sources).filter(source => ['bundled', 'import'].includes(source.kind));
+  const conflicts = Object.entries(model.sources).filter(([, source]) => source.kind === 'mismatch')
+    .map(([key]) => (key === 'seventeenLands' ? '17Lands' : 'Untapped') + ' import does not match this set');
+  const summary = [...conflicts, ...sources.map(source => source.label)].join(' · ');
+  const rated = `${gate.coveredByAny}/${gate.total} rated`;
+  const bySource = gate.bySource || {};
+  const single = bySource.seventeenLands && !bySource.untapped ? '17Lands only'
+    : bySource.untapped && !bySource.seventeenLands ? 'Untapped only' : '';
+  const crossFormat = model.recommendations.some(card => card.metrics.archetype?.available &&
+    card.metrics.archetype.crossFormat);
+  const sourceInfo = single || (gate.kind === 'partial' ? `17Lands ${bySource.seventeenLands}/${gate.total} · Untapped ${bySource.untapped}/${gate.total}` : '');
+  const info = gate.ready ? [rated, sourceInfo, crossFormat && 'Cross-format trophies'].filter(Boolean).join(' · ')
+    : gate.total ? gate.message : log.snapshot ? 'Drop Player.log again to refresh' : liveLabel;
+  const message = problem || loading ? model.status.message : demo ? 'Sample · Picks follow the recommendation'
+    : log.snapshot ? 'Snapshot · ' + info : info;
+  setText('status-message', message);
+  byId('status-message').title = [message, summary].filter(Boolean).join(' · ');
+  const coverage = gate.total ? gate.kind === 'partial' ? 'PARTIAL DATA' : gate.ready ? (demo ? 'SAMPLE' : 'BOTH SOURCES') : 'PAUSED' : '';
+  setText('coverage-label', coverage);
+  byId('restart-demo').hidden = !demo;
+  byId('finish-demo').hidden = !demo || model.demo?.done;
+  byId('exit-demo').hidden = !demo;
 
-  const source17 = model.sources.seventeenLands;
-  const sourceUt = model.sources.untapped;
-  const shortFormat = { any: 'fallback', premier: 'premier', quick: 'quick', traditional: 'trad', 'pick-two': 'pick 2' };
-  const sourceLabel = (source) => {
-    if (source.kind === 'sample') return 'sample';
-    if (source.kind !== 'import') return 'no data';
-    return `${source.count} · ${shortFormat[source.activeFormat] || source.activeFormat}`;
-  };
-  setText('source-17-label', sourceLabel(source17));
-  setText('source-ut-label', sourceLabel(sourceUt));
-  byId('import-17lands').title = `${source17.label} · click to manage imports per draft type`;
-  byId('import-untapped').title = `${sourceUt.label} · click to manage imports per draft type`;
-  const arenaLog = model.arenaLog || {};
-  setText('source-log-label', arenaLog.source === 'standard' ? 'watching' : (arenaLog.source === 'custom' ? 'custom file' : 'not found'));
-  byId('choose-log').title = arenaLog.path ? `Following ${arenaLog.path}` : 'No Arena Player.log found';
-  const corpus = model.archetypeCorpus || {};
-  const corpusSource = corpus.source || { kind: 'empty', trophyCount: 0, label: 'No corpus' };
-  const corpusMatch = corpus.match || { trophyCount: 0, archetypeCount: 0 };
-  const corpusLabel = corpusSource.kind === 'empty'
-    ? 'Import corpus'
-    : (corpusMatch.trophyCount ? `${corpusMatch.trophyCount} match` : `${corpusSource.trophyCount} · no match`);
-  setText('source-meta-label', corpusLabel);
-  byId('import-archetypes').title = corpusSource.kind === 'empty'
-    ? 'Import an authorized trophy-deck corpus (CSV or JSON)'
-    : `${corpusSource.label} · ${corpusMatch.trophyCount} matching trophies across ${corpusMatch.archetypeCount} archetypes`;
-  byId('restart-demo').hidden = model.sessionMode !== 'demo';
+  const web = document.body.classList.contains('web-shell');
+  const mac = /Mac/i.test(navigator.platform);
+  const file = mac ? '~/Library/Logs/Wizards Of The Coast/MTGA/Player.log'
+    : '%USERPROFILE%\\AppData\\LocalLow\\Wizards Of The Coast\\MTGA\\Player.log';
+  const reconnect = web && log.reconnectAvailable && !log.path;
+  setText('connect-label', reconnect ? 'Reconnect Player.log' : 'Choose Player.log');
+  setText('welcome-title', loading ? 'Checking Arena…' : log.snapshot ? 'Log snapshot loaded'
+    : connected ? 'Following Arena' : reconnect ? 'Reconnect to Arena' : web ? 'Connect to Arena' : 'Waiting for Arena');
+  setText('welcome-detail', loading ? model.status.message : log.snapshot ? 'Drop Player.log again to refresh your event.'
+    : connected ? 'Open a Draft or Sealed event in Arena. Pick 42 will follow the event and load matching ratings automatically.'
+    : reconnect ? 'Allow access to your saved Player.log to continue following Arena.'
+    : web ? `Drag Player.log here to follow your draft. ${mac ? 'In Finder, press ⇧⌘G and paste this path.' : 'Find the file in your Arena log folder.'}`
+    : 'In Arena, turn on Options → Account → Detailed Logs, then restart Arena. Pick 42 checks the standard location automatically.');
+  byId('log-help').hidden = !web || Boolean(connected) || loading;
+  setText('log-path', file);
+  byId('connect-log').hidden = Boolean(connected) || loading;
+  byId('sample-options').hidden = Boolean(model.draft.draftId) || loading;
+  setText('welcome-count', `Check ratings · ${model.setPrep.builtIns.length} sets included`);
 }
 
 function corpusFormatValue(value) {
   const normalized = String(value || '').toLowerCase();
+  if (normalized.includes('sealed')) return normalized.includes('traditional') ? 'TraditionalSealed' : 'Sealed';
   if (normalized.includes('quick')) return 'QuickDraft';
   if (normalized.includes('traditional')) return 'TraditionalDraft';
   if (normalized.includes('pick-two') || normalized.includes('picktwo') || normalized.includes('pick two')) return 'PickTwoDraft';
@@ -53,6 +70,37 @@ function setCorpusEntryMessage(message, kind = '') {
   const node = byId('corpus-entry-message');
   node.textContent = message;
   node.className = `corpus-entry-message ${kind}`;
+}
+
+let corpusImportPending = false;
+let corpusImportFeedback = null;
+
+function renderCorpusImportStatus() {
+  const container = byId('corpus-import-status');
+  const button = byId('corpus-import-file');
+  const source = model.archetypeCorpus?.source || {};
+  const processingMessage = /^Processing 17Lands game data/.test(model.status?.message || '');
+  const active = corpusImportPending || processingMessage;
+  const importedCount = Number(source.importedCount) || 0;
+  const feedback = corpusImportFeedback || (importedCount ? {
+    kind: 'success',
+    title: 'Imported data ready',
+    detail: `${importedCount.toLocaleString()} trophy deck${importedCount === 1 ? '' : 's'} · ${source.label}`
+  } : null);
+
+  button.disabled = active;
+  button.querySelector('span').textContent = active ? (processingMessage ? 'PROCESSING…' : 'SELECTING FILE…') : 'IMPORT DATA FILE';
+  container.hidden = !(active || feedback);
+  container.className = `corpus-import-status ${active ? 'loading' : (feedback?.kind || '')}`;
+  if (active) {
+    setText('corpus-import-status-title', processingMessage ? model.status.message : 'Choose a data file to import');
+    setText('corpus-import-status-detail', processingMessage
+      ? 'Processing continues if you close this panel or switch views. Keep Pick 42 open.'
+      : 'Compressed 17Lands .csv.gz files can be selected directly.');
+  } else if (feedback) {
+    setText('corpus-import-status-title', feedback.title);
+    setText('corpus-import-status-detail', feedback.detail);
+  }
 }
 
 function seedCorpusForm(context = null) {
@@ -97,7 +145,41 @@ function renderCorpusManager() {
     list.append(row);
   }
   if (!manualDecks.length) list.append(element('p', 'corpus-manual-empty', 'No pasted decks yet. Copy a complete deck from a 17Lands trophy page to begin building the local library.'));
+  renderCorpusImportStatus();
   hydrateIcons(list);
+}
+
+async function importCorpusDataFile() {
+  if (corpusImportPending) return;
+  const beforeSource = JSON.stringify(model.archetypeCorpus?.source || {});
+  const beforeStatus = JSON.stringify(model.status || {});
+  corpusImportPending = true;
+  corpusImportFeedback = null;
+  renderCorpusImportStatus();
+  try {
+    const next = await window.draftCompanion.importArchetypeCorpus();
+    if (next) {
+      model = next;
+      render();
+    }
+    const afterSource = JSON.stringify(model.archetypeCorpus?.source || {});
+    const afterStatus = JSON.stringify(model.status || {});
+    if (model.status?.kind === 'error' && afterStatus !== beforeStatus) {
+      corpusImportFeedback = { kind: 'error', title: 'Import failed', detail: model.status.message };
+    } else if (afterSource !== beforeSource) {
+      const importedCount = Number(model.archetypeCorpus?.source?.importedCount) || 0;
+      corpusImportFeedback = {
+        kind: 'success',
+        title: 'Import complete',
+        detail: `${importedCount.toLocaleString()} trophy deck${importedCount === 1 ? '' : 's'} saved locally · safe to close this panel`
+      };
+    }
+  } catch (error) {
+    corpusImportFeedback = { kind: 'error', title: 'Import failed', detail: error.message };
+  } finally {
+    corpusImportPending = false;
+    renderCorpusImportStatus();
+  }
 }
 
 function openCorpusManager(context = null) {
@@ -152,7 +234,11 @@ function renderView() {
     activeView = 'decks';
   }
   document.body.classList.toggle('build-mode', compact);
-  byId('draft-view').hidden = activeView !== 'draft';
+  const welcome = activeView === 'draft' && !model.draft.isSealed && !model.draft.pack.length &&
+    !model.draft.pool.length && !model.draft.waitingForPack && model.sessionMode !== 'demo';
+  byId('welcome').hidden = !welcome;
+  document.querySelector('.status-bar').hidden = welcome && model.status.kind !== 'error';
+  byId('draft-view').hidden = activeView !== 'draft' || welcome;
   byId('deck-view').hidden = activeView !== 'decks';
   byId('play-view').hidden = activeView !== 'play';
   byId('build-view').hidden = activeView !== 'build';
@@ -163,17 +249,40 @@ function renderView() {
   setText('play-count', (model.review?.reviews || []).length);
 }
 
+let lastCourse = null;
+let openedDeck = false;
+let lastRound = null;
+
 function render() {
   if (!model) return;
   if (model.selectedBuildId && (model.deckBuilds || []).some((build) => build.id === model.selectedBuildId)) selectedBuildId = model.selectedBuildId;
-  if (!viewInitialized) {
-    activeView = model.draft.pool.length >= 40 && (model.deckBuilds || []).some((build) => build.available) ? 'decks' : 'draft';
-    viewInitialized = true;
+  const course = [model.sessionMode, model.draft.draftId].join('/');
+  if (course !== lastCourse) {
+    lastCourse = course;
+    openedDeck = false;
+    activeView = 'draft';
+    selectedBuildId = model.selectedBuildId;
+    rankingMode = 'contextual';
+    laneMenuOpen = false;
   }
+  const round = [course, model.draft.packNumber, model.draft.pickNumber].join('/');
+  if (lastRound !== round) {
+    lastRound = round;
+    selectedName = null;
+    document.querySelector('.recommendations-panel').scrollTop = 0;
+  }
+  const complete = model.draft.isSealed || model.demo?.done ||
+    (model.draft.pool.length >= 42 && !model.draft.pack.length);
+  if (complete && !openedDeck) {
+    activeView = 'decks';
+    openedDeck = true;
+  }
+  byId('show-draft').querySelector('.view-button-label').textContent = model.draft.isSealed ? 'POOL' : 'DRAFT';
   if (selectedName && !model.recommendations.some((card) => card.name === selectedName)) selectedName = null;
   renderStatus();
   renderLocalSaveStatus();
   renderDecisionHistory();
+  renderSynergies(true);
   renderSourceMenu();
   renderDecision();
   renderLane();
@@ -194,7 +303,9 @@ const SOURCE_FORMAT_ROWS = [
   ['premier', 'Premier Draft'],
   ['quick', 'Quick Draft'],
   ['traditional', 'Traditional Draft'],
-  ['pick-two', 'Pick Two Draft']
+  ['pick-two', 'Pick Two Draft'],
+  ['sealed', 'Sealed'],
+  ['traditional-sealed', 'Traditional Sealed']
 ];
 let sourceMenuOpen = null;
 
@@ -213,7 +324,7 @@ function renderLogMenu(menu) {
   const heading = element('header');
   heading.append(
     element('strong', '', 'ARENA LOG'),
-    element('small', '', 'Pick 42 follows this file live to track your drafts and games. Nothing is uploaded.')
+    element('small', '', 'Pick 42 follows this file live to track your Draft and Sealed events and games. Nothing is uploaded.')
   );
   menu.append(heading);
 
@@ -226,6 +337,7 @@ function renderLogMenu(menu) {
       : (arenaLog.source === 'custom' ? 'Watching a custom file' : 'No log file found')
   ));
   state.append(stateTitle);
+  if (arenaLog.snapshot) stateTitle.textContent = 'One-time snapshot · drop the file again to refresh';
   if (arenaLog.path) state.append(element('small', '', arenaLog.path));
   state.append(element('small', '', `Last activity: ${relativeTime(arenaLog.lastActivityAt)}`));
   menu.append(state);
@@ -243,7 +355,7 @@ function renderLogMenu(menu) {
     renderSourceMenu();
     updateFrom(() => window.draftCompanion.useStandardLog());
   });
-  menu.append(standardRow);
+  if (!document.body.classList.contains('web-shell')) menu.append(standardRow);
 
   const chooseRow = element('button', 'source-menu-row');
   chooseRow.type = 'button';
@@ -276,7 +388,7 @@ function renderLogMenu(menu) {
       help.append(element('small', '', isMac
         ? 'The browser’s file picker cannot open this folder (Chrome blocks the Library folder). In Finder press ⇧⌘G, paste the path above, then drag Player.log onto the Pick 42 window.'
         : 'If the picker refuses the AppData folder, open it in Explorer and drag Player.log onto the Pick 42 window.'));
-      help.append(element('small', '', 'For real card names in live drafts, also drag arena-card-catalog.json from the desktop app’s data folder (next to its imports).'));
+      help.append(element('small', '', 'If a new set has missing names, drag arena-card-catalog.json from the desktop app’s data folder (next to its imports).'));
     } else {
       help.append(element('small', '', isMac
         ? 'The Library folder is hidden: press ⇧⌘G in the file picker and paste the path above.'
@@ -306,52 +418,7 @@ function renderSourceMenu() {
   }
   menu.hidden = false;
   menu.replaceChildren();
-  if (sourceMenuOpen === 'log') {
-    renderLogMenu(menu);
-    return;
-  }
-  const source = sourceMenuOpen;
-  const view = model?.sources?.[source];
-  const prepImports = model?.setPrep?.imports?.[source] || view?.imports;
-  const activeFormat = view?.kind === 'import' && view.setCode === model.setPrep?.setCode ? view.activeFormat : null;
-  const heading = element('header');
-  heading.append(
-    element('strong', '', source === 'seventeenLands' ? '17LANDS IMPORTS' : 'UNTAPPED IMPORTS'),
-    element('small', '', `Imports for ${model.setPrep?.displayCode || 'the selected set'} · choose the draft type used for the export. Shared ratings are used when a draft type has no import of its own.`)
-  );
-  menu.append(heading);
-  for (const [formatId, label] of SOURCE_FORMAT_ROWS) {
-    const entry = prepImports?.[formatId] || null;
-    const row = element('button', `source-menu-row ${activeFormat === formatId ? 'active' : ''}`);
-    row.type = 'button';
-    const copy = element('span', 'source-menu-copy');
-    copy.append(
-      element('strong', '', label + (activeFormat === formatId ? ' · in use' : '')),
-      element('small', '', entry ? `${entry.count} rows · ${entry.label}${entry.legacy ? ' · legacy, set unassigned' : ''}` : 'No import')
-    );
-    row.append(copy, element('span', 'source-menu-action', entry ? 'REPLACE' : 'IMPORT'));
-    row.addEventListener('click', () => {
-      sourceMenuOpen = null;
-      renderSourceMenu();
-      updateFrom(() => window.draftCompanion.importSource(source, formatId));
-    });
-    menu.append(row);
-  }
-
-  const linkRow = element('button', 'source-menu-row source-menu-link');
-  linkRow.type = 'button';
-  const linkCopy = element('span', 'source-menu-copy');
-  linkCopy.append(
-    element('strong', '', source === 'seventeenLands' ? 'Get a fresh export' : 'Get a fresh export'),
-    element('small', '', source === 'seventeenLands' ? '17lands.com · Card Data · export CSV' : 'mtga.untapped.gg · Limited card data · export CSV')
-  );
-  const linkAction = element('span', 'source-menu-action');
-  linkAction.append(iconElement('external-link'));
-  linkRow.append(linkCopy, linkAction);
-  linkRow.addEventListener('click', () => {
-    window.draftCompanion.openLink(source === 'seventeenLands' ? 'seventeenLandsCardData' : 'untappedCardData');
-  });
-  menu.append(linkRow);
+  renderLogMenu(menu);
   hydrateIcons(menu);
 }
 

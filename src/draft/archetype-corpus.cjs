@@ -30,6 +30,7 @@ function rounded(value, digits = 1) {
 function normalizeFormat(value) {
   const normalized = String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   if (!normalized || normalized === 'any' || normalized === 'all') return 'any';
+  if (normalized.includes('sealed')) return normalized.includes('traditional') ? 'traditional-sealed' : 'sealed';
   if (normalized.includes('picktwo')) return 'pick-two';
   if (normalized.includes('quick')) return 'quick';
   if (normalized.includes('traditional') || normalized.includes('traddraft') || normalized.includes('bestofthree') || normalized === 'bo3') return 'traditional';
@@ -38,11 +39,11 @@ function normalizeFormat(value) {
 }
 
 function formatLabel(value) {
-  return { any: 'Any Draft', quick: 'Quick Draft', premier: 'Premier Draft', traditional: 'Traditional Draft', 'pick-two': 'Pick-Two Draft' }[value] || value;
+  return { any: 'Any Draft', quick: 'Quick Draft', premier: 'Premier Draft', traditional: 'Traditional Draft', 'pick-two': 'Pick-Two Draft', sealed: 'Sealed', 'traditional-sealed': 'Traditional Sealed' }[value] || value;
 }
 
 function trophyThreshold(format) {
-  return { quick: 7, premier: 7, traditional: 3, 'pick-two': 4 }[normalizeFormat(format)] ?? null;
+  return { quick: 7, premier: 7, traditional: 3, 'pick-two': 4, sealed: 7, 'traditional-sealed': 4 }[normalizeFormat(format)] ?? null;
 }
 
 function booleanValue(value) {
@@ -422,14 +423,15 @@ function recencyWeights(decks) {
   }));
 }
 
-function buildArchetypeContext({ pool = [], corpus, setCode = null, format = null }) {
-  const exact = buildArchetypeContextExact({ pool, corpus, setCode, format });
+function buildArchetypeContext(options) {
+  const { format } = options;
+  const exact = buildArchetypeContextExact(options);
   const targetFormat = normalizeFormat(format);
   if (exact.available || targetFormat === 'any') return exact;
   // 17Lands rarely publishes datasets for every draft type, so a quick draft
   // may only have premier trophies to learn from. Same-set decks from other
   // formats stand in — visibly, and with dampened influence.
-  const fallback = buildArchetypeContextExact({ pool, corpus, setCode, format: 'any' });
+  const fallback = buildArchetypeContextExact({ ...options, format: 'any' });
   if (!fallback.available) return exact;
   return {
     ...fallback,
@@ -440,7 +442,7 @@ function buildArchetypeContext({ pool = [], corpus, setCode = null, format = nul
   };
 }
 
-function buildArchetypeContextExact({ pool = [], corpus, setCode = null, format = null }) {
+function buildArchetypeContextExact({ pool = [], corpus, setCode = null, format = null, requiredColors = null }) {
   const empty = (status, detail) => ({ available: false, status, score: 0, detail, confidence: 0 });
   if (!corpus?.decks?.length) return empty('missing', 'No archetype corpus imported');
   const summary = summarizeArchetypeCorpus(corpus, { setCode, format });
@@ -476,6 +478,9 @@ function buildArchetypeContextExact({ pool = [], corpus, setCode = null, format 
   for (const [name, decks] of eligibleGroups) {
     const outside = trophies.filter((deck) => deck.archetype !== name);
     const laneColors = COLOR_ORDER.filter((color) => decks.filter((deck) => deck.colors.includes(color)).length >= Math.ceil(decks.length / 2));
+    // Keep other colors in the comparison population for specificity, but
+    // only use a matching pair as the exemplar once the lane is established.
+    if (requiredColors && (laneColors.length !== requiredColors.length || !requiredColors.every(color => laneColors.includes(color)))) continue;
     const matches = [];
     let evidence = 0;
     for (const [key, poolCard] of poolCards) {
@@ -493,7 +498,42 @@ function buildArchetypeContextExact({ pool = [], corpus, setCode = null, format 
   }
   if (!best || best.matches.length < 2 || best.laneStrength < 0.55) return empty('no-lane', 'The drafted pool does not yet match a corpus archetype reliably');
 
-  return { available: true, status: 'ready', allDecks, trophies, best, weightById };
+  return { available: true, status: 'ready', allDecks, trophies, best, weightById, poolCards, copyEvidence: new Map() };
+}
+
+// Trophy lists reveal quantities played, not how many copies were offered.
+// Condition on decks playing the card, shrink sparse/old samples, and cap
+// the effect so a rare card's absence cannot by itself veto another copy.
+function trophyCopies(context, key, candidateCopy) {
+  if (!context?.available || candidateCopy < 2) return null;
+  const { best, weightById, copyEvidence } = context;
+  const cacheKey = `${candidateCopy}|${key}`;
+  if (copyEvidence.has(cacheKey)) return copyEvidence.get(cacheKey);
+  const distribution = {};
+  let included = 0;
+  let repeated = 0;
+  let weighted = 0;
+  let weightedRepeated = 0;
+  for (const deck of best.decks) {
+    const quantity = deck.cards.find(card => card.key === key)?.quantity || 0;
+    distribution[quantity] = (distribution[quantity] || 0) + 1;
+    if (!quantity) continue;
+    const weight = weightById.get(deck.id) || 1;
+    included++;
+    weighted += weight;
+    if (quantity >= candidateCopy) {
+      repeated++;
+      weightedRepeated += weight;
+    }
+  }
+  const rate = weighted ? weightedRepeated / weighted : 0;
+  const confidence = Math.min(1, weighted / 10) * clamp((best.laneStrength - 0.35) / 1.65, 0, 1);
+  const score = included >= MIN_ARCHETYPE_DECKS ? (rate - 0.5) * 4 * confidence * (context.influence || 1) : 0;
+  const counts = Object.entries(distribution).map(([copies, count]) => `${copies}× in ${count}`).join(', ');
+  const detail = `${best.name} trophies · ${repeated}/${best.decks.length} ran ${candidateCopy}+ copies · ${counts}${context.crossFormat ? ' · cross-format trophies' : ''}`;
+  const result = { candidateCopy, distribution, included, repeated, rate, score: rounded(score), detail };
+  copyEvidence.set(cacheKey, result);
+  return result;
 }
 
 function evaluateArchetypeSignal({ card, pool = [], corpus, setCode = null, format = null, context = null }) {
@@ -502,11 +542,14 @@ function evaluateArchetypeSignal({ card, pool = [], corpus, setCode = null, form
   const { allDecks, trophies, best, weightById } = active;
 
   const key = normalizeCardName(card.name);
+  const candidateCopy = (active.poolCards.get(key)?.quantity || 0) + 1;
+  const copies = trophyCopies(active, key, candidateCopy);
   const groupPresence = weightedPresence(best.decks, key, weightById);
   const globalPresence = weightedPresence(trophies, key, weightById);
   let pairWeight = 0;
   let pairDelta = 0;
   for (const match of best.matches) {
+    if (match.key === key) continue; // A card cannot be its own synergy evidence.
     const withPoolCard = trophies.filter((deck) => deck.cardKeys.has(match.key));
     if (withPoolCard.length < 2) continue;
     const conditional = weightedPresence(withPoolCard, key, weightById).rate;
@@ -524,20 +567,26 @@ function evaluateArchetypeSignal({ card, pool = [], corpus, setCode = null, form
   const confidence = sampleConfidence * (0.55 + laneConfidence * 0.45);
   const influence = Number(active.influence) || 1;
   const rawScore = (groupPresence.rate - 0.4) * 7 + conditionalDelta * 9 + trophyLift * 3;
-  const score = clamp(rawScore * confidence * influence, -8, 8);
+  const presenceScore = rawScore * confidence * influence;
+  // A single copy's popularity is not evidence for a second. Only carry
+  // positive support forward in proportion to observed repeat play.
+  const support = copies && presenceScore > 0 ? presenceScore * copies.rate : presenceScore;
+  const score = clamp(support + (copies?.score || 0), -8, 8);
   const inclusionCount = best.decks.filter((deck) => deck.cardKeys.has(key)).length;
   const direction = score >= 0 ? 'supports' : 'questions';
-  const matchNames = best.matches.sort((a, b) => b.contribution - a.contribution).slice(0, 3).map((entry) => entry.name);
-  const detail = `${best.name} trophy pattern ${direction} this pick · ${inclusionCount}/${best.decks.length} decks · linked to ${matchNames.join(', ')}${active.crossFormat ? ' · cross-format trophies' : ''}`;
+  const matchNames = best.matches.filter(match => match.key !== key).sort((a, b) => b.contribution - a.contribution).slice(0, 3).map((entry) => entry.name);
+  const detail = copies?.detail || `${best.name} trophy pattern ${direction} this pick · ${inclusionCount}/${best.decks.length} decks · linked to ${matchNames.join(', ')}${active.crossFormat ? ' · cross-format trophies' : ''}`;
 
   return {
     available: true,
     status: 'ready',
     score: rounded(score),
     confidence: rounded(confidence * 100, 0),
+    crossFormat: Boolean(active.crossFormat),
     archetype: best.name,
     colors: best.colors,
     inclusionCount,
+    copies,
     deckCount: best.decks.length,
     inclusionRate: rounded(groupPresence.rate * 100, 0),
     conditionalLift: rounded(conditionalDelta * 100, 0),
@@ -550,6 +599,7 @@ function evaluateArchetypeSignal({ card, pool = [], corpus, setCode = null, form
 module.exports = {
   MIN_ARCHETYPE_DECKS,
   buildArchetypeContext,
+  trophyCopies,
   createArchetypeDeck,
   evaluateArchetypeSignal,
   inferColorProfile,

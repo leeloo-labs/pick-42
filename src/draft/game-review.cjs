@@ -1072,7 +1072,7 @@ function applyDeviationToVerdict(verdict, review, deviation, contributions) {
 }
 
 // Losses that end an Arena limited event, by normalized format.
-const EVENT_LOSS_CAPS = { premier: 3, quick: 3, 'pick-two': 2, traditional: null };
+const EVENT_LOSS_CAPS = { premier: 3, quick: 3, 'pick-two': 2, traditional: null, sealed: 3, 'traditional-sealed': 2 };
 
 // Groups completed reviews into their drafts, numbers games per draft, and derives
 // the event record with format-aware trophy and elimination states. Records count
@@ -1121,7 +1121,7 @@ function reviewEventGroups(reviews, { currentDraftId = null, currentFormat = nul
 
     let wins;
     let losses;
-    if (format === 'traditional') {
+    if (format === 'traditional' || format === 'traditional-sealed') {
       const matches = new Map();
       for (const game of ordered) {
         const matchKey = String(game.matchId || game.id);
@@ -1129,8 +1129,13 @@ function reviewEventGroups(reviews, { currentDraftId = null, currentFormat = nul
         if (game.won === true) matches.get(matchKey).wins += 1;
         else if (game.won === false) matches.get(matchKey).losses += 1;
       }
-      wins = [...matches.values()].filter((match) => match.wins > match.losses).length;
-      losses = matches.size - wins;
+      if (format === 'traditional-sealed') {
+        wins = [...matches.values()].filter((match) => match.wins >= 2).length;
+        losses = [...matches.values()].filter((match) => match.losses >= 2).length;
+      } else {
+        wins = [...matches.values()].filter((match) => match.wins > match.losses).length;
+        losses = matches.size - wins;
+      }
     } else {
       wins = ordered.filter((game) => game.won === true).length;
       losses = ordered.filter((game) => game.won === false).length;

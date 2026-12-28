@@ -4,7 +4,7 @@ const { normalizeFormat } = require('./archetype-corpus.cjs');
 
 const SOURCE_FORMAT_LABELS = Object.freeze({
   any: 'Shared ratings (fallback)', premier: 'Premier Draft', quick: 'Quick Draft',
-  traditional: 'Traditional Draft', 'pick-two': 'Pick Two Draft'
+  traditional: 'Traditional Draft', 'pick-two': 'Pick Two Draft', sealed: 'Sealed', 'traditional-sealed': 'Traditional Sealed'
 });
 
 // A format-specific import is authoritative, even if empty or mismatched.

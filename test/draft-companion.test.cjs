@@ -86,7 +86,7 @@ test('starting a sample keeps the chosen prep set while using the boot-set fixtu
   assert.equal(model.recommendationGate.kind, 'demo');
 });
 
-test('paused packs expose source measurements in pack order without recommendation scores', () => {
+test('low-coverage packs retain source measurements and pause ranking', () => {
   const { companion, sourceStore } = session();
   const csv = fs.readFileSync(path.join(__dirname, '../fixtures/sample-17lands-hob.csv'), 'utf8');
   sourceStore.remember('seventeenLands', 'one-card.csv', 'quick', 'one-card.csv',
@@ -95,15 +95,9 @@ test('paused packs expose source measurements in pack order without recommendati
   companion.feedLog(quickPack());
   const model = companion.viewModel();
   assert.equal(model.recommendationGate.ready, false);
-  assert.deepEqual(model.recommendations.map((card) => card.packIndex), [0, 1, 2]);
-  for (const card of model.recommendations) {
-    assert.equal(card.eligible, false);
-    assert.equal(card.score, null);
-    assert.equal(card.dataScore, null);
-    assert.equal(card.rawRank, null);
-    assert.equal(card.contextualRank, null);
-  }
-  assert.equal(model.recommendations[1].metrics.seventeenLands.gihWinRate, 66);
+  assert.equal(model.recommendationGate.kind, 'low-coverage');
+  assert.ok(model.recommendations.some(card => card.metrics.seventeenLands?.gihWinRate === 66));
+  assert.ok(model.recommendations.every(card => !card.eligible && card.score === null && card.dataScore === null));
 });
 
 test('live single-source packs retain partial rankings after setup errors', () => {
@@ -225,4 +219,175 @@ test('PREP shows unknown sets from restored imports and rejects mismatched card 
   assert.equal(prep.ratingsStatus, 'none');
   assert.equal(prep.items.find((item) => item.id === 'images').ready, false);
   assert.equal(companion.viewModel().scryfall.kind, 'offline');
+});
+
+test('Sealed loads automatically into complete builds, preserves OUT choices, and records no pick decisions', () => {
+  const { companion, sourceStore } = session();
+  sourceStore.loadCsv('seventeenLands', path.join(__dirname, '../fixtures/sample-17lands-hob.csv'), 'sealed', 'Sealed ratings', 'hob');
+  companion.beginLogSession();
+  companion.feedLog(fs.readFileSync(path.join(__dirname, '../fixtures/sealed-course.log'), 'utf8'));
+  let model = companion.viewModel();
+  assert.equal(model.draft.isSealed, true);
+  assert.equal(model.sources.seventeenLands.activeFormat, 'sealed');
+  assert.equal(model.recommendations.length, 0);
+  assert.equal(model.decisionHistory.entries.length, 0);
+  assert.ok(model.deckBuilds.some((build) => build.available && build.summary.total === 40));
+  const name = model.deckBuilds[0].mainDeck[0].name;
+  companion.setPoolCardExcluded(name, true);
+  model = companion.viewModel();
+  assert.equal(model.draft.pool.length, 84);
+  assert.ok(model.poolSummary.excludedTotal > 0);
+  assert.ok(model.deckBuilds.every((build) => !build.mainDeck.some((card) => card.name === name)));
+  companion.setPrepFormat('traditional-sealed');
+  assert.equal(companion.viewModel().setPrep.format, 'traditional-sealed');
+  assert.equal(companion.exportBackup().ratings[0].format, 'sealed');
+});
+
+test('Star Trek spotter follows visible Arena identities and OUT without enabling unrated picks', () => {
+  const { companion } = session();
+  const { cards } = companion.synergyLibrary();
+  const ghost = cards.find(card => card.id === 20);
+  const saga = cards.find(card => card.id === 23);
+  companion.augmentCatalog({ 910020: ghost, 910023: saga });
+  companion.beginLogSession();
+  companion.feedLog(JSON.stringify({
+    EventName: 'QuickDraft_TRK_20261218', DraftPack: [910020], PickedCards: [910023], PackNumber: 0, PickNumber: 1
+  }) + '\n');
+  const before = companion.viewModel();
+  assert.deepEqual(before.synergies.pack, ['20-23']);
+  assert.equal(before.synergies.format, 'quick');
+  assert.equal(before.recommendationGate.ready, false);
+  assert.equal(before.recommendations[0].score, null);
+  assert.equal(before.recommendations[0].contextualRank, null);
+  assert.deepEqual(companion.setPoolCardExcluded(saga.name, true).synergies.pack, []);
+  assert.deepEqual(companion.setPoolCardExcluded(saga.name, false).synergies.pack, ['20-23']);
+});
+
+test('Premier WOE flashback uses the live set and the Adventure face for replay timing', () => {
+  const { companion } = session();
+  const woe = companion.synergyLibrary('WOE');
+  const fealty = woe.cards.find(card => card.id === 154);
+  const sword = woe.cards.find(card => card.id === 221);
+  companion.augmentCatalog({ [fealty.arenaId]: fealty, [sword.arenaId]: sword });
+  companion.beginLogSession();
+  companion.feedLog(JSON.stringify({
+    EventName: 'PremierDraft_WOE_20261222', DraftPack: [sword.arenaId], PickedCards: [fealty.arenaId], PackNumber: 0, PickNumber: 1
+  }) + '\n');
+  const model = companion.viewModel();
+  assert.equal(model.synergies.set, 'WOE');
+  assert.equal(model.synergies.format, 'premier');
+  assert.deepEqual(model.synergies.pack, ['154-221']);
+  assert.equal(model.recommendationGate.ready, false);
+  assert.deepEqual(companion.setPoolCardExcluded(fealty.name, true).synergies.pack, []);
+});
+
+test('TDM Premier follows the live pack and does not enable rankings without ratings', () => {
+  const { companion } = session();
+  const { cards } = companion.synergyLibrary('TDM');
+  const rebuke = cards.find(card => card.id === 114);
+  const messenger = cards.find(card => card.id === 208);
+  companion.augmentCatalog({ [rebuke.arenaId]: rebuke, [messenger.arenaId]: messenger });
+  companion.beginLogSession();
+  companion.feedLog(JSON.stringify({
+    EventName: 'PremierDraft_TDM_20261226', DraftPack: [messenger.arenaId], PickedCards: [rebuke.arenaId], PackNumber: 0, PickNumber: 1
+  }) + '\n');
+  const model = companion.viewModel();
+  assert.equal(model.synergies.set, 'TDM');
+  assert.equal(model.synergies.format, 'premier');
+  assert.deepEqual(model.synergies.pack, ['114-208']);
+  assert.equal(model.recommendationGate.ready, false);
+  assert.deepEqual(companion.setPoolCardExcluded(rebuke.name, true).synergies.pack, []);
+});
+
+test('fresh offline session follows an Arena pack without prep and isolates an unknown set and Quick Draft', () => {
+  const library = require('../src/draft/ratings/index.cjs');
+  const sourceStore = createSourceImportStore(library);
+  const catalog = library.catalog();
+  const { companion } = session(undefined, { sourceStore, catalog });
+  companion.hydrate();
+  const idle = companion.viewModel();
+  assert.equal(idle.sessionMode, 'idle');
+  assert.equal(idle.setPrep.setCode, library.available[0].code);
+  assert.equal(idle.setPrep.format, 'premier');
+  assert.equal(idle.setPrep.ratingsStatus, 'partial');
+  for (const [code, format, event] of [['HOB', 'premier', 'PremierDraft'], ['TRK', 'pick-two', 'PickTwoDraft']]) {
+    const ids = new Map(Object.entries(catalog).map(([id, card]) => [card.name, id]));
+    const pack = library.profile(code.toLowerCase()).slots[format].data.filter(row => row.winRateBasis).slice(0,14).map(row => ids.get(row.name));
+    assert.ok(pack.every(Boolean));
+    const message = { PackCards: pack.join(','), SelfPack: 1, SelfPick: 1 };
+    companion.beginLogSession();
+    companion.feedLog(JSON.stringify({ ...message, EventName: event + '_' + code + '_20261101' }) + '\n');
+    companion.completeLogScan();
+    const model = companion.viewModel();
+    assert.equal(model.setPrep.format, format);
+    assert.equal(model.draftFormat, format);
+    assert.equal(model.setPrep.setCode, code.toLowerCase());
+    assert.equal(model.recommendationGate.kind, 'partial');
+    assert.equal(model.sources.seventeenLands.kind, 'bundled');
+    assert.equal(model.recommendationGate.bySource.seventeenLands, 14);
+    assert.equal(Boolean(model.pickPair), format === 'pick-two');
+    assert.equal(model.recommendations[0].contextualRank, 1);
+    companion.beginLogSession();
+    companion.feedLog(JSON.stringify(message) + '\n');
+    assert.equal(companion.viewModel().recommendationGate.kind, 'identity');
+    assert.ok(companion.viewModel().recommendations.every(card => card.score === null));
+  }
+  companion.beginLogSession();
+  companion.feedLog(quickPack());
+  const quick = companion.viewModel();
+  assert.equal(quick.setPrep.format, 'quick');
+  assert.equal(quick.recommendationGate.kind, 'missing-sources');
+  assert.equal(quick.setPrep.ratingsStatus, 'none');
+});
+
+test('sample deals the next pack immediately, skips to a complete build and exits cleanly', () => {
+  for (const mode of ['premier', 'pick-two']) {
+    const { companion } = session();
+    companion.startDemo(mode);
+    companion.advanceDemo();
+    const next = companion.viewModel();
+    assert.equal(next.draft.pickNumber, 2);
+    assert.equal(next.draft.pack.length, mode === 'premier' ? 13 : 12);
+    companion.advanceDemo(true);
+    const final = companion.viewModel();
+    assert.equal(final.demo.done, true);
+    assert.equal(final.draft.pool.length, 42);
+    assert.ok(final.deckBuilds.some(build => build.available));
+    assert.equal(companion.viewModel().deckBuilds, final.deckBuilds);
+    companion.exitDemo();
+    assert.equal(companion.viewModel().sessionMode, 'idle');
+    assert.equal(companion.draftState().pool.length, 0);
+    assert.equal(companion.viewModel().decisionHistory.entries.length, 0);
+  }
+});
+
+test('snapshots never arm reviews, and losing the log removes the previous live recommendation', () => {
+  const { companion, sourceStore } = session();
+  sourceStore.loadCsv('seventeenLands', path.join(__dirname, '../fixtures/sample-17lands-hob.csv'), 'quick');
+  companion.beginLogSession();
+  companion.feedLog(quickPack());
+  companion.completeLogScan({ snapshot: true });
+  assert.equal(companion.viewModel().review.armed, false);
+  assert.match(companion.ratingsUrl(), /expansion=HOB&format=QuickDraft/);
+  companion.beginLogSession();
+  companion.feedLog(quickPack());
+  companion.completeLogScan();
+  assert.equal(companion.viewModel().review.armed, true);
+  companion.disconnectLog('disconnected');
+  const model = companion.viewModel();
+  assert.equal(model.review.armed, false);
+  assert.equal(model.recommendations.length, 0);
+  assert.equal(model.sessionMode, 'idle');
+});
+
+test('pool curve excludes Edgewall Inn and counts X as zero for Song of Totentanz', () => {
+  const catalog = require('../src/draft/ratings/index.cjs').catalog();
+  const ids = ['Edgewall Inn', 'Song of Totentanz', 'Torch the Tower'].map(name =>
+    Number(Object.keys(catalog).find(id => catalog[id].name === name)));
+  const { companion } = session(undefined, { catalog });
+  companion.beginLogSession();
+  companion.feedLog(JSON.stringify({ EventName: 'QuickDraft_WOE_20231001', DraftPack: [ids[2]], PickedCards: ids.slice(0, 2), PackNumber: 0, PickNumber: 2 }) + '\n');
+  const summary = companion.viewModel().poolSummary;
+  assert.equal(summary.total, 2);
+  assert.deepEqual(summary.curve, { 1: 1, 2: 0, 3: 0, 4: 0, '5+': 0 });
 });

@@ -39,6 +39,7 @@ const buildOptions = {
 function copyAssets() {
   const rendererDir = path.join(root, 'src', 'draft-renderer');
   const copies = [
+    [path.join(root, 'src', 'draft', 'ratings', 'NOTICE.md'), path.join(outDir, 'ratings-notice.md')],
     [path.join(root, 'assets', 'icon.png'), path.join(outDir, 'icon.png')],
     [path.join(root, 'assets', 'brand-mark.png'), path.join(outDir, 'brand-mark.png')],
     [path.join(rendererDir, 'styles.css'), path.join(outDir, 'styles.css')],

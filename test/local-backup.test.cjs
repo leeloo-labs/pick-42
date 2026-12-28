@@ -38,6 +38,9 @@ test('backup CSV round-trip preserves blank values, small signed percentages, fa
   const rows = parseSeventeenLandsCsv('Name,GIH WR,# GIH,GD WR,# GD,GP WR,# GP,IIH\nDrawn,,,58%,21,,,\nPlayed,,,,,59%,37,\nSmall,60%,2000,,,,,-0.4%\nBlank,,,,,,,');
   assert.deepEqual(parseSeventeenLandsCsv(ratingsCsv('seventeenLands', rows)), rows);
   assert.equal(rows[0].winRateBasis, 'GD'); assert.equal(rows[1].gamesInHand, 37);
+
+  const adjusted = parseUntappedCsv('name,In Hand WR (adjusted),In Hand WR Δ (adjusted),Games\nBlank,–,–,25\nRated,56.7%,-0.4% pts,234');
+  assert.deepEqual(parseUntappedCsv(ratingsCsv('untapped', adjusted)), adjusted);
 });
 
 test('backup validates all sections and rejects unsafe keys, duplicate slots and malformed late records', () => {
@@ -142,4 +145,21 @@ test('user-declared trophies without records survive backup restore without inve
     Object.assign(invalid.corpus.manual[0], patch);
     assert.throws(() => validateBackup(invalid));
   }
+});
+
+test('Sealed ratings and setup preferences survive backup validation and additive restore', () => {
+  const backup = empty();
+  backup.settings.prepFormat = 'traditional-sealed';
+  backup.ratings = [{ ...rating(), format: 'sealed' }, { ...rating(), format: 'traditional-sealed' }];
+  const valid = validateBackup(backup);
+  assert.equal(valid.settings.prepFormat, 'traditional-sealed');
+  assert.deepEqual(planRestore(empty(), valid).ratings.map((entry) => entry.format), ['sealed', 'traditional-sealed']);
+});
+
+test('backup preserves the recipe starting point and rejects unknown modes', () => {
+  const backup = empty();
+  backup.recipes[recipeKey] = { ...recipe, mode: 'pool' };
+  assert.equal(validateBackup(backup).recipes[recipeKey].mode, 'pool');
+  backup.recipes[recipeKey].mode = 'unknown';
+  assert.throws(() => validateBackup(backup), /Invalid recipe/);
 });

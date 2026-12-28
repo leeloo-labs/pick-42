@@ -18,15 +18,12 @@
         <nav class="view-switch" aria-label="Companion view">
           <button id="show-draft" class="view-button active"><i data-lucide="drafting-compass"></i><span class="view-button-label">DRAFT</span></button>
           <button id="show-decks" class="view-button"><i data-lucide="layers-3"></i><span class="view-button-label">DECKS</span><span id="deck-ready-count" class="view-count">0</span></button>
-          <button id="show-play" class="view-button"><i data-lucide="swords"></i><span class="view-button-label">PLAY</span><span id="play-count" class="view-count">0</span></button>
-          <button id="show-prep" class="view-button"><i data-lucide="clipboard-check"></i><span class="view-button-label">PREP</span></button>
+          <button id="show-play" class="view-button"><i data-lucide="history"></i><span class="view-button-label">REVIEW</span><span id="play-count" class="view-count">0</span></button>
         </nav>
         <div class="source-actions">
           <div id="source-menu" class="source-menu" hidden></div>
-          <button id="import-17lands" class="source-button"><i data-lucide="chart-no-axes-column-increasing"></i><span class="source-button-copy"><b>17L</b><small id="source-17-label">Sample loaded</small></span></button>
-          <button id="import-untapped" class="source-button"><i data-lucide="chart-spline"></i><span class="source-button-copy"><b>UT</b><small id="source-ut-label">Sample loaded</small></span></button>
-          <button id="import-archetypes" class="source-button meta"><i data-lucide="trophy"></i><span class="source-button-copy"><b>META</b><small id="source-meta-label">Import corpus</small></span></button>
-          <button id="choose-log" class="source-button log"><i data-lucide="file-search"></i><span class="source-button-copy"><b>LOG</b><small id="source-log-label">Arena</small></span></button>
+          <button id="choose-log" class="view-button"><i data-lucide="radio"></i><span id="source-log-label">Arena</span></button>
+          <button id="show-prep" class="view-button"><i data-lucide="settings-2"></i>Settings</button>
         </div>
         <div class="window-actions">
           <button id="minimize-button" class="icon-button" aria-label="Minimize"><i data-lucide="minus"></i></button>
@@ -40,70 +37,91 @@
         <span id="status-message">Starting draft companion</span>
         <span class="status-spacer"></span>
         <span id="coverage-label" class="coverage-label">0 / 0 cards covered by both sources</span>
-        <button id="show-decision-history" class="quiet-button">DECISIONS</button>
-        <button id="restart-demo" class="quiet-button"><i data-lucide="rotate-ccw"></i><span>RESET SAMPLE</span></button>
+        <button id="finish-demo" class="quiet-button" hidden>Skip to decks</button>
+        <button id="exit-demo" class="quiet-button" hidden>Exit sample</button>
+        <button id="restart-demo" class="quiet-button" hidden><i data-lucide="rotate-ccw"></i><span>Restart</span></button>
       </div>
 
+      <section id="welcome" aria-labelledby="welcome-title" hidden>
+        <div class="welcome-content">
+          <div class="welcome-symbol" aria-hidden="true"><i data-lucide="radio"></i></div>
+          <h1 id="welcome-title">Waiting for Arena</h1>
+          <p id="welcome-detail"></p>
+          <div id="log-help" hidden><code id="log-path"></code><button id="copy-log" class="view-button">Copy path</button></div>
+          <div class="welcome-actions">
+            <button id="connect-log" class="primary-button"><i data-lucide="folder-open"></i><span id="connect-label">Choose Player.log</span></button>
+            <button id="check-set" class="view-button"><i data-lucide="layers-3"></i><span id="welcome-count">Check a set</span><i data-lucide="chevron-right"></i></button>
+          </div>
+          <div id="sample-options">
+            <span>Explore a sample draft</span>
+            <button id="empty-demo" class="sample-action">Premier</button>
+            <button id="empty-demo-pick-two" class="sample-action">Pick Two</button>
+          </div>
+        </div>
+        <p class="local-note"><i data-lucide="shield-check"></i> Your log and draft history stay on this device.</p>
+      </section>
       <main id="draft-view" class="workspace">
         <section class="recommendations-panel">
           <header class="decision-heading">
             <div>
-              <span class="eyebrow icon-label"><i data-lucide="crosshair"></i>CURRENT DECISION</span>
-              <h1><span id="set-name">HOB</span> <em>·</em> Pack <span id="pack-number">1</span>, Pick <span id="pick-number">1</span></h1>
+              <span class="eyebrow icon-label"><i data-lucide="crosshair"></i><span id="decision-eyebrow">CURRENT DECISION</span></span>
+              <h1><span id="set-name">HOB</span> <em>·</em> <span id="draft-round">Pack <span id="pack-number">1</span>, Pick <span id="pick-number">1</span></span><span id="completed-round" hidden>Complete</span><span id="sealed-pool-label" hidden>Sealed pool</span></h1>
             </div>
             <div id="format-pill" class="format-pill">PLAYER DRAFT</div>
           </header>
 
-          <article id="lane-card" class="lane-card" hidden>
-            <button id="lane-summary" class="lane-summary" type="button" aria-expanded="false">
-              <span id="lane-glyph" class="lane-glyph" aria-hidden="true"><i data-lucide="scan-search"></i></span>
-              <span class="lane-summary-copy">
-                <span id="lane-status" class="eyebrow violet">LEANING</span>
-                <strong id="lane-label">Boros Dwarves</strong>
-                <small id="lane-detail">Pick 42 sees a likely lane · click to choose</small>
-              </span>
-              <span id="lane-confidence" class="lane-confidence">72%</span>
-              <i class="lane-caret" data-lucide="chevron-down" aria-hidden="true"></i>
-            </button>
-            <div id="lane-menu" class="lane-menu" hidden>
-              <header>
-                <div>
-                  <span class="eyebrow">LANE COMMITMENT</span>
-                  <p>Your manual lane choice is the draft policy. You can change it any time.</p>
+          <div class="draft-options">
+            <article id="lane-card" class="lane-card" hidden>
+              <button id="lane-summary" class="lane-summary" type="button" aria-expanded="false">
+                <span id="lane-glyph" class="lane-glyph" aria-hidden="true"><i data-lucide="scan-search"></i></span>
+                <span class="lane-summary-copy">
+                  <span id="lane-status" class="eyebrow violet">LEANING</span>
+                  <strong id="lane-label">Boros Dwarves</strong>
+                  <small id="lane-detail">Pick 42 sees a likely lane · click to choose</small>
+                </span>
+                <span id="lane-confidence" class="lane-confidence">72%</span>
+                <i class="lane-caret" data-lucide="chevron-down" aria-hidden="true"></i>
+              </button>
+              <div id="lane-menu" class="lane-menu" hidden>
+                <header>
+                  <div>
+                    <span class="eyebrow">LANE COMMITMENT</span>
+                    <p>Your manual lane choice is the draft policy. You can change it any time.</p>
+                  </div>
+                  <button id="lane-resume-auto" class="lane-auto-button" type="button"><i data-lucide="rotate-ccw"></i><span>RESUME AUTO</span></button>
+                </header>
+                <div class="lane-options">
+                  <button class="lane-option" data-lane-mode="lock-no-splash" type="button">
+                    <span class="lane-option-mark"><i data-lucide="lock-keyhole"></i></span>
+                    <span><strong id="lane-lock-name">Lock in Boros Dwarves — no splash</strong><small>Reject ordinary off-color cards</small></span>
+                    <span class="lane-option-check"><i data-lucide="check"></i></span>
+                  </button>
+                  <button class="lane-option" data-lane-mode="lock-splash" type="button">
+                    <span class="lane-option-mark split"><i data-lucide="sparkles"></i></span>
+                    <span><strong id="lane-splash-name">Lock in Boros Dwarves — light splash</strong><small>A premium off-color card can still qualify</small></span>
+                    <span class="lane-option-check"><i data-lucide="check"></i></span>
+                  </button>
+                  <button class="lane-option" data-lane-mode="stay-open" type="button">
+                    <span class="lane-option-mark open"><i data-lucide="unlock"></i></span>
+                    <span><strong>Stay open</strong><small>Keep interpreting signals without a lane gate</small></span>
+                    <span class="lane-option-check"><i data-lucide="check"></i></span>
+                  </button>
                 </div>
-                <button id="lane-resume-auto" class="lane-auto-button" type="button"><i data-lucide="rotate-ccw"></i><span>RESUME AUTO</span></button>
-              </header>
-              <div class="lane-options">
-                <button class="lane-option" data-lane-mode="lock-no-splash" type="button">
-                  <span class="lane-option-mark"><i data-lucide="lock-keyhole"></i></span>
-                  <span><strong id="lane-lock-name">Lock in Boros Dwarves — no splash</strong><small>Reject ordinary off-color cards</small></span>
-                  <span class="lane-option-check"><i data-lucide="check"></i></span>
-                </button>
-                <button class="lane-option" data-lane-mode="lock-splash" type="button">
-                  <span class="lane-option-mark split"><i data-lucide="sparkles"></i></span>
-                  <span><strong id="lane-splash-name">Lock in Boros Dwarves — light splash</strong><small>A premium off-color card can still qualify</small></span>
-                  <span class="lane-option-check"><i data-lucide="check"></i></span>
-                </button>
-                <button class="lane-option" data-lane-mode="stay-open" type="button">
-                  <span class="lane-option-mark open"><i data-lucide="unlock"></i></span>
-                  <span><strong>Stay open</strong><small>Keep interpreting signals without a lane gate</small></span>
-                  <span class="lane-option-check"><i data-lucide="check"></i></span>
-                </button>
               </div>
-            </div>
-          </article>
+            </article>
 
-          <section id="ranking-lens" class="ranking-lens">
-            <div class="ranking-lens-copy">
-              <span class="eyebrow icon-label"><i data-lucide="sliders-horizontal"></i>RANKING VIEW</span>
-              <strong id="ranking-lens-title">Contextual recommendation</strong>
-              <small id="ranking-lens-detail">Lane, active pool, curve, synergy, duplicates, and trophy patterns.</small>
-            </div>
-            <div class="ranking-mode-switch" role="group" aria-label="Ranking view">
-              <button id="ranking-contextual" class="active" type="button" aria-pressed="true"><i data-lucide="sparkles"></i><strong>CONTEXTUAL</strong><small>WHAT TO PICK</small></button>
-              <button id="ranking-raw" type="button" aria-pressed="false"><i data-lucide="chart-no-axes-column-increasing"></i><strong>RAW DATA</strong><small>IN A VACUUM</small></button>
-            </div>
-          </section>
+            <section id="ranking-lens" class="ranking-lens">
+              <div class="ranking-lens-copy">
+                <span class="eyebrow icon-label"><i data-lucide="sliders-horizontal"></i>RANKING VIEW</span>
+                <strong id="ranking-lens-title">Contextual recommendation</strong>
+                <small id="ranking-lens-detail">Lane, active pool, curve, synergy, duplicates, and trophy patterns.</small>
+              </div>
+              <div class="ranking-mode-switch" role="group" aria-label="Ranking view">
+                <button id="ranking-contextual" class="active" type="button" aria-pressed="true"><i data-lucide="sparkles"></i><strong>CONTEXTUAL</strong><small>WHAT TO PICK</small></button>
+                <button id="ranking-raw" type="button" aria-pressed="false"><i data-lucide="chart-no-axes-column-increasing"></i><strong>RAW DATA</strong><small>IN A VACUUM</small></button>
+              </div>
+            </section>
+          </div>
 
           <article id="coverage-gate" class="coverage-gate" hidden>
             <div class="gate-icon" aria-hidden="true"><i data-lucide="triangle-alert"></i></div>
@@ -112,7 +130,7 @@
               <h2>Recommendations paused</h2>
               <p id="coverage-gate-message">Import complete data for this set before trusting a ranking.</p>
             </div>
-            <span id="coverage-gate-count" class="gate-count">0 / 0</span>
+            <div class="gate-fix"><span id="coverage-gate-count" class="gate-count"></span><button id="fix-ratings" class="primary-button">Add ratings</button></div>
           </article>
 
           <article id="hero-card" class="hero-card">
@@ -145,7 +163,7 @@
               <div class="metric-source untapped">
                 <span>UNTAPPED</span>
                 <strong id="hero-ut">—</strong>
-                <small>IN-HAND WR</small>
+                <small id="hero-ut-basis">IN-HAND WR</small>
               </div>
               <div class="metric-foot">
                 <span id="hero-adjust-label">CONTEXT ADJUST</span>
@@ -176,17 +194,14 @@
           <div id="ranking-list" class="ranking-list"></div>
           <div id="empty-pack" class="empty-state" hidden>
             <span><i data-lucide="package-open"></i></span>
-            <h3>No active draft pack</h3>
-            <p>Choose Player.log or load the sample pack.</p>
-            <div class="empty-demo-actions">
-              <button id="empty-demo" class="primary-button"><i data-lucide="flask-conical"></i><span>LOAD SAMPLE PACK</span></button>
-              <button id="empty-demo-pick-two" class="primary-button"><i data-lucide="copy-plus"></i><span>PICK TWO SAMPLE</span></button>
-            </div>
-            <button id="empty-prep" class="primary-button">PREPARE A SET</button>
+            <h3 id="empty-pack-title">No active draft pack</h3>
+            <p id="empty-pack-detail">Choose Player.log or load the sample pack.</p>
+            <button id="sealed-open-decks" class="primary-button" hidden>VIEW SEALED BUILDS</button>
+            <button id="empty-prep" class="primary-button">Check ratings</button>
           </div>
-          <div id="waiting-pack" class="empty-state waiting-state" hidden>
-            <span class="waiting-spinner"><i data-lucide="loader-pinwheel"></i></span>
-            <h3>Pick locked in</h3>
+          <div id="waiting-pack" class="empty-state waiting-state" role="status" hidden>
+            <span><i data-lucide="circle-check"></i></span>
+            <h3 id="waiting-pack-title">Pick recorded</h3>
             <p id="waiting-pack-detail">Waiting for the next pack…</p>
           </div>
         </section>
@@ -196,12 +211,13 @@
             <header class="side-heading compact">
               <div>
                 <span class="eyebrow icon-label"><i data-lucide="layers-3"></i>ACTIVE POOL</span>
-                <h2><span id="pool-total">0</span> active <em>·</em> <span id="pool-drafted-total">0</span> drafted</h2>
+                <h2><span id="pool-total">0</span> active <em>·</em> <span id="pool-drafted-total">0</span> <span id="pool-origin-label">drafted</span></h2>
               </div>
               <button id="next-demo" class="next-button"><span>NEXT PICK</span><i data-lucide="arrow-right"></i></button>
             </header>
-            <p class="pool-guidance">Click <b>OUT</b> on cards you do not intend to play. They remain visible but stop affecting recommendations and deck builds.</p>
-            <div class="pool-plan-summary"><span><b id="creature-total">0</b> creatures</span><span><b id="pool-excluded-total">0</b> marked out</span></div>
+            <p id="pool-latest" hidden></p>
+            <details class="pool-guidance"><summary>What does OUT do?</summary>Cards marked OUT stay visible and are excluded from recommendations and builds.</details>
+            <div class="pool-plan-summary"><span><b id="creature-total">0</b> <span id="creature-label">creatures</span></span><span><b id="pool-excluded-total">0</b> marked out</span></div>
             <div id="color-pips" class="color-pips"></div>
             <div id="curve-chart" class="curve-chart"></div>
             <div id="pool-list" class="pool-list"><span class="pool-empty">Your picks will collect here.</span></div>
@@ -220,12 +236,12 @@
                 <h1 id="deck-name">Waiting for a complete pool</h1>
                 <span id="deck-label" class="format-pill">40 CARDS</span>
               </div>
-              <p id="deck-description">Pick 42 will generate color-pair suggestions after enough cards have been drafted.</p>
+              <p id="deck-description">Pick 42 will generate color-pair suggestions after enough pool cards are available.</p>
             </div>
             <div class="deck-heading-actions">
-              <button id="deck-side-panel-button" class="deck-side-panel-button" title="Collapse Pick 42 into a compact side panel beside Arena">
+              <button id="deck-side-panel-button" class="deck-side-panel-button" title="Follow the card quantities in a compact side panel">
                 <i data-lucide="panel-right-close"></i>
-                <span>COLLAPSE TO SIDE PANEL</span>
+                <span>Start recipe</span>
               </button>
               <div class="deck-score-block">
                 <span>BUILD SCORE</span>
@@ -235,7 +251,7 @@
           </header>
 
           <div id="deck-tabs" class="deck-tabs"></div>
-          <p id="deck-evidence" class="deck-evidence"></p>
+          <div class="deck-rating-summary"><p id="deck-evidence" class="deck-evidence"></p><button id="deck-fix-ratings" class="view-button" hidden>Add ratings</button></div>
           <div id="deck-construction-notes" class="deck-construction-notes"></div>
 
           <div class="deck-stat-strip">
@@ -252,6 +268,7 @@
                 <span class="eyebrow">DECK LAYOUT</span>
                 <strong>Mana curve</strong>
               </div>
+              <button id="deck-synergies" class="synergy-link" hidden></button>
               <span>HOVER A CARD TO INSPECT</span>
             </header>
             <div id="deck-columns" class="deck-board"></div>
@@ -335,7 +352,7 @@
             <div id="deck-cuts" class="deck-cuts"></div>
           </section>
 
-          <p class="local-note"><i data-lucide="shield-check"></i><span>Suggestions use your drafted pool, imported performance data, curve needs, card roles, and mana requirements.</span></p>
+          <p class="local-note"><i data-lucide="shield-check"></i><span>Suggestions use your card pool, imported performance data, curve needs, card roles, and mana requirements.</span></p>
         </aside>
       </main>
 
@@ -343,10 +360,11 @@
         <section class="review-main">
           <header class="review-heading">
             <div>
-              <span class="eyebrow icon-label"><i data-lucide="activity"></i>PLAY ANALYSIS</span>
+              <span class="eyebrow icon-label"><i data-lucide="activity"></i>GAME REVIEW</span>
               <h1 id="review-title">Ready for your next Arena game</h1>
               <p id="review-subtitle">Keep Pick 42 running while you play. It will record only information Arena writes to Player.log.</p>
             </div>
+            <button id="show-decision-history" class="view-button"><i data-lucide="list-ordered"></i>Draft decisions</button>
             <span id="review-status-pill" class="review-status-pill waiting">WAITING</span>
           </header>
 
@@ -417,7 +435,7 @@
                 <span>17LANDS</span>
               </header>
               <p id="review-iih-summary" class="review-analysis-summary">—</p>
-              <div id="review-iih-cards" class="review-impact-list"></div>
+              <details class="review-disclosure"><summary>See draw quality by card</summary><div id="review-iih-cards" class="review-impact-list"></div></details>
               <p id="review-iih-note" class="review-analysis-note"></p>
             </section>
 
@@ -427,7 +445,7 @@
                 <span id="review-build-label">MODEL</span>
               </header>
               <p id="review-build-summary" class="review-analysis-summary">—</p>
-              <div id="review-build-diff" class="review-build-diff"></div>
+              <details class="review-disclosure"><summary>See cards added and cut</summary><div id="review-build-diff" class="review-build-diff"></div></details>
               <p class="review-analysis-note">Deviations are context, not verdicts: only repeated, evidence-backed results argue for a change.</p>
             </section>
 
@@ -464,7 +482,7 @@
         <section id="build-empty" class="build-empty" hidden>
           <span><i data-lucide="layers-3"></i></span>
           <h1>No complete build yet</h1>
-          <p>Pick 42 needs at least 23 drafted playables before it can produce the checklist.</p>
+          <p>Pick 42 needs at least 23 playable pool cards before it can produce the checklist.</p>
           <button id="build-empty-expand" class="build-expand-button"><i data-lucide="panel-right-open"></i><span>RETURN TO DECKS</span></button>
         </section>
 
@@ -482,32 +500,19 @@
               </div>
             </div>
             <div id="build-archetype-tabs" class="build-archetype-tabs"></div>
-            <div class="build-progress-heading">
-              <span id="build-progress-copy">0 cards placed</span>
-              <strong id="build-progress-value">0/40</strong>
-            </div>
             <div class="build-progress-track"><span id="build-progress-bar"></span></div>
-            <div class="build-stats">
-              <span><b id="build-spell-count">23</b> SPELLS</span>
-              <span><b id="build-land-count">17</b> LANDS</span>
-              <span><b id="build-creature-count">14</b> CREATURES</span>
-              <span><b id="build-interaction-count">6</b> INTERACTION</span>
-            </div>
-            <div class="recipe-mode-note">
-              <span></span>
-              <b>RECIPE MODE</b>
-              <small>Manual confirmation · no screen tracking</small>
-            </div>
           </section>
 
           <section class="build-task-panel">
             <header class="build-task-header">
-              <div class="recipe-queue-heading">
-                <span>RECIPE QUEUE</span>
-                <strong id="recipe-step-count">0 / 0</strong>
-              </div>
+              <select id="recipe-mode" aria-label="Recipe starting point">
+                <option value="saved">From saved Arena deck</option>
+                <option value="pool">From full draft pool</option>
+                <option value="full">Full checklist</option>
+              </select>
               <button id="build-reset" class="build-reset-button"><i data-lucide="rotate-ccw"></i><span>RESET</span></button>
             </header>
+            <p id="recipe-basis" class="build-task-help"></p>
             <section id="recipe-current" class="recipe-current">
               <div class="recipe-current-heading">
                 <span id="recipe-phase" class="recipe-phase">REMOVE EXTRAS</span>
@@ -521,7 +526,7 @@
               <p id="recipe-card-detail">Choose a target deck to create its deterministic Arena recipe.</p>
               <div class="recipe-actions">
                 <button id="recipe-undo" class="recipe-secondary"><i data-lucide="undo-2"></i><span>UNDO</span></button>
-                <button id="recipe-copy" class="recipe-copy"><i data-lucide="copy"></i><span id="recipe-copy-label">COPY SEARCH</span></button>
+                <button id="recipe-copy" class="recipe-copy"><i data-lucide="copy"></i><span id="recipe-copy-label">COPY NAME</span></button>
                 <button id="recipe-skip" class="recipe-secondary"><i data-lucide="skip-forward"></i><span>SKIP</span></button>
                 <button id="recipe-next" class="recipe-next"><i data-lucide="check"></i><span id="recipe-next-label">DONE + NEXT</span></button>
               </div>
@@ -530,7 +535,8 @@
             <div id="recipe-complete" class="recipe-complete" hidden>
               <span><i data-lucide="circle-check-big"></i></span>
               <strong>Recipe complete</strong>
-              <p>Every target quantity has been confirmed. Check Arena shows 40 cards before continuing.</p>
+              <p>Verify the 40-card deck in Arena.</p>
+              <button id="recipe-undo-complete" class="build-expand-button">Undo last step</button>
             </div>
             <div id="recipe-queue-list" class="recipe-queue-list"></div>
           </section>
@@ -553,7 +559,7 @@
           <section class="corpus-entry-panel">
             <div class="corpus-field-grid">
               <label><span>SET CODE</span><input id="corpus-set-code" maxlength="10" placeholder="Set code"></label>
-              <label><span>FORMAT</span><select id="corpus-format"><option value="PremierDraft">Premier Draft</option><option value="QuickDraft">Quick Draft</option><option value="TraditionalDraft">Traditional Draft</option><option value="PickTwoDraft">Pick-Two Draft</option></select></label>
+              <label><span>FORMAT</span><select id="corpus-format"><option value="PremierDraft">Premier Draft</option><option value="QuickDraft">Quick Draft</option><option value="TraditionalDraft">Traditional Draft</option><option value="PickTwoDraft">Pick-Two Draft</option><option value="Sealed">Sealed</option><option value="TraditionalSealed">Traditional Sealed</option></select></label>
             </div>
             <label class="corpus-deck-field"><span>ARENA DECK LIST</span><textarea id="corpus-deck-text" spellcheck="false" placeholder="Deck&#10;2 Card Name (FRA) 123&#10;…"></textarea></label>
             <p class="set-prep-summary">Pasted lists are saved as trophy decks. The final record and source link are optional.</p>
@@ -583,7 +589,15 @@
             </header>
             <div id="corpus-manual-list" class="corpus-manual-list"></div>
             <div class="corpus-file-import">
-              <span>Have a normalized corpus or a 17Lands public game-data file?</span>
+              <div>
+                <span>Have a normalized corpus or a 17Lands public game-data file?</span>
+                <div id="corpus-import-status" class="corpus-import-status" role="status" aria-live="polite" hidden>
+                  <i class="corpus-import-loading-icon" data-lucide="loader-circle"></i>
+                  <i class="corpus-import-success-icon" data-lucide="circle-check"></i>
+                  <i class="corpus-import-error-icon" data-lucide="triangle-alert"></i>
+                  <span><b id="corpus-import-status-title"></b><small id="corpus-import-status-detail"></small></span>
+                </div>
+              </div>
               <button id="corpus-import-file" type="button"><i data-lucide="file-input"></i><span>IMPORT DATA FILE</span></button>
             </div>
           </aside>
@@ -591,20 +605,35 @@
       </section>
     </dialog>
     <dialog id="prep-dialog" class="prep-dialog" aria-labelledby="prep-heading">
-      <header class="prep-dialog-heading"><div><small>SET PREP</small><h1 id="prep-heading">Prepare for a draft</h1></div><button id="prep-close" class="icon-button" aria-label="Close preparation"><i data-lucide="x"></i></button></header>
+      <header class="prep-dialog-heading"><div><h1 id="prep-heading">Settings</h1></div><button id="prep-close" class="icon-button" aria-label="Close settings"><i data-lucide="x"></i></button></header>
       <div class="prep-dialog-body">
         <div id="set-prep">
-          <section class="prep-selection" aria-label="Set and draft type">
-            <div class="prep-select-row"><label for="prep-set">Set<select id="prep-set"></select></label><button id="prep-refresh-sets" class="set-prep-action" type="button">CHECK FOR NEW SETS</button></div>
-            <p id="prep-catalog-status" class="set-prep-summary" role="status"></p>
-            <details class="prep-add-set"><summary>Missing a set? Enter its code</summary><form id="prep-add-set-form"><label for="prep-set-code">Set code<input id="prep-set-code" placeholder="e.g. FRA" pattern="[A-Za-z0-9]{2,12}" minlength="2" maxlength="12" required autocomplete="off"></label><button class="set-prep-action" type="submit">USE SET</button></form><p id="prep-set-error" class="set-prep-summary" role="alert"></p></details>
-            <label for="prep-format">Draft type<select id="prep-format" aria-describedby="prep-format-help"><option value="any">Shared ratings (fallback)</option><option value="premier">Premier Draft</option><option value="quick">Quick Draft</option><option value="traditional">Traditional Draft</option><option value="pick-two">Pick Two Draft</option></select></label>
+          <section class="prep-selection" aria-label="Check ratings">
+            <div class="prep-select-row"><label for="prep-set">Set<select id="prep-set"></select></label><label for="prep-format">Event type<select id="prep-format" aria-describedby="prep-format-help"><option value="any">Shared ratings (fallback)</option><option value="premier">Premier Draft</option><option value="quick">Quick Draft</option><option value="traditional">Traditional Draft</option><option value="pick-two">Pick Two Draft</option><option value="sealed">Sealed</option><option value="traditional-sealed">Traditional Sealed</option></select></label></div>
             <p id="prep-format-help" class="set-prep-summary"></p>
-            <p id="prep-import-target" class="set-prep-summary"></p>
           </section>
-          <section class="set-prep-card" aria-label="Imports for this set"><div class="set-prep-head"><h2>Ratings &amp; trophy decks</h2><span id="prep-ratings-status" class="set-prep-eyebrow"></span></div><p id="prep-summary" class="set-prep-summary"></p><div id="prep-items" class="set-prep-items"></div><p id="prep-operation-status" class="set-prep-summary" role="status"></p></section>
+          <section class="set-prep-card" aria-label="Ratings">
+            <div class="set-prep-head"><h2>Card ratings</h2><span id="prep-ratings-status" class="set-prep-eyebrow"></span></div>
+            <p id="prep-summary" class="set-prep-summary"></p>
+            <details id="ratings-tools"><summary>Manage ratings</summary><p id="prep-import-target" class="set-prep-summary"></p><div id="prep-items" class="set-prep-items"></div></details>
+            <p id="prep-operation-status" class="set-prep-summary" role="status"></p>
+          </section>
+          <details class="prep-connection"><summary>More sets</summary>
+            <button id="prep-refresh-sets" class="set-prep-action">Refresh set list</button>
+            <p id="prep-catalog-status" class="set-prep-summary" role="status"></p><details class="prep-add-set"><summary>Missing a set? Enter its code</summary><form id="prep-add-set-form"><label for="prep-set-code">Set code<input id="prep-set-code" placeholder="e.g. FRA" pattern="[A-Za-z0-9]{2,12}" minlength="2" maxlength="12" required autocomplete="off"></label><button class="set-prep-action" type="submit">USE SET</button></form><p id="prep-set-error" class="set-prep-summary" role="alert"></p></details>
+          </details>
+          <details class="prep-connection"><summary>Synergies, trophy decks and images</summary>
+            <button id="show-synergies" class="set-prep-action">Browse synergies <span id="synergy-count" hidden></span></button>
+            <button id="import-archetypes" class="set-prep-action">Manage trophy decks</button>
+            <div id="optional-items" class="set-prep-items"></div>
+          </details>
           <details class="prep-connection"><summary>Arena connection</summary><p id="prep-log-detail" class="set-prep-summary prep-log-detail"></p><button id="prep-choose-log" class="set-prep-action" type="button">CHOOSE PLAYER.LOG</button></details>
         </div>
+        <details class="local-backup"><summary>Data sources</summary>
+          <p>Pick 42 calculates ratings from 17Lands public game data. Each event uses its own game sample. Rates require 100 observations. IIH uses games in hand and games not seen.</p>
+          <p>Card details from Scryfall. Card identities use Arena group IDs.</p>
+          <button id="data-source">17Lands public data ↗</button> <button id="data-license">CC BY 4.0 ↗</button>
+        </details>
         <details class="local-backup">
           <summary id="backup-heading">Local backup</summary>
           <p>Save imported ratings, trophy decks, reviews, recorded decisions and recipe progress in a portable file. Raw logs and file permissions stay on this device.</p>
@@ -618,6 +647,36 @@
         <button id="prep-retry-saves" type="button" hidden>Retry saves</button>
         <button id="prep-done" type="button">Done</button>
       </footer>
+    </dialog>
+    <dialog id="synergy-dialog" aria-labelledby="synergy-heading">
+      <header class="prep-dialog-heading">
+        <div>
+          <small id="synergy-summary">CARD INTERACTIONS</small>
+          <h1 id="synergy-heading">Synergy Spotter</h1>
+        </div>
+        <div class="synergy-actions">
+          <select id="synergy-set" aria-label="Synergy set">
+            <option value="TDM">Tarkir: Dragonstorm</option>
+            <option value="WOE">Wilds of Eldraine</option>
+            <option value="TRK">Star Trek</option>
+          </select>
+          <select id="synergy-format" aria-label="Game data format"></select>
+          <button id="synergy-import" type="button" title="17Lands game data · CSV or CSV.gz">Import games</button>
+          <button id="synergy-replay" type="button" title="17Lands replay CSV or CSV.gz" hidden>Import replays</button>
+          <button id="synergy-draft" type="button" title="17Lands draft CSV or CSV.gz" hidden>Import picks</button>
+          <button id="synergy-close" class="icon-button" aria-label="Close Synergy Spotter"><i data-lucide="x"></i></button>
+        </div>
+      </header>
+      <p id="synergy-status" role="status" hidden></p>
+      <div class="synergy-controls">
+        <input id="synergy-search" type="search" aria-label="Search cards or interactions" placeholder="Search cards or interactions…">
+        <div id="synergy-filters" role="group" aria-label="Filter interactions"></div>
+      </div>
+      <div class="synergy-layout">
+        <nav id="synergy-list" aria-label="Card interactions"></nav>
+        <article id="synergy-detail" aria-label="Selected interaction"></article>
+      </div>
+      <footer><span id="synergy-results" role="status"></span><span>Oracle text via Scryfall · Counts adapted from 17Lands public data · CC BY 4.0</span></footer>
     </dialog>
     <dialog id="decision-history-dialog" class="history-dialog" aria-labelledby="history-heading">
       <header class="prep-dialog-heading"><div><small>LOCAL DRAFT HISTORY</small><h1 id="history-heading">Recorded decisions</h1></div><button id="history-close" class="icon-button" aria-label="Close decision history"><i data-lucide="x"></i></button></header>
@@ -635,6 +694,7 @@
     <script src="views/build.js"></script>
     <script src="views/play.js"></script>
     <script src="views/history.js"></script>
+    <script src="views/synergies.js"></script>
     <script src="views/shell.js"></script>
     <script src="views/backup.js"></script>
     <script src="views/boot.js"></script>

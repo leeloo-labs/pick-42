@@ -103,9 +103,16 @@ function reviewEventGroupCard(group, displayed, latest) {
 
 // Games played on another device never reach this machine's log. The steppers
 // record their result so the event math stays honest; they add no evidence.
+let manualRecordOpenFor = null;
 function manualRecordControls(group) {
+  const details = element('details', 'review-disclosure');
+  details.open = manualRecordOpenFor === group.draftId;
+  details.addEventListener('toggle', () => {
+    if (details.isConnected) manualRecordOpenFor = details.open ? group.draftId : null;
+  });
+  details.append(element('summary', '', 'Played elsewhere'));
   const wrap = element('div', 'review-manual-record');
-  wrap.append(element('small', 'review-manual-label', 'PLAYED ELSEWHERE'));
+
   const stepper = (kind, value) => {
     const cell = element('span', 'review-manual-step');
     const apply = (delta) => updateFrom(() => window.draftCompanion.setManualRecord({
@@ -115,17 +122,20 @@ function manualRecordControls(group) {
     }));
     const minus = element('button', 'review-manual-button', '−');
     minus.type = 'button';
+    minus.setAttribute('aria-label', 'Decrease manual ' + kind);
     minus.disabled = value <= 0;
     minus.addEventListener('click', () => apply(-1));
     const plus = element('button', 'review-manual-button', '+');
     plus.type = 'button';
+    plus.setAttribute('aria-label', 'Increase manual ' + kind);
     plus.addEventListener('click', () => apply(1));
     cell.append(minus, element('b', '', `${value} ${kind === 'wins' ? 'W' : 'L'}`), plus);
     return cell;
   };
   wrap.append(stepper('wins', group.manualWins || 0), stepper('losses', group.manualLosses || 0));
   wrap.append(element('small', 'review-manual-note', 'Counts in the record · adds no game evidence'));
-  return wrap;
+  details.append(wrap);
+  return details;
 }
 
 function renderReviewGameStrip(groups, displayed, latest) {
@@ -220,12 +230,18 @@ function renderReview() {
   pill.textContent = recording ? 'RECORDING' : (ignored ? 'IGNORED' : (review ? 'COMPLETE' : 'WAITING'));
 
   if (!review) {
-    setText('review-title', reviewState.message || 'Ready for your next Arena game');
+    document.querySelector('#review-empty h2').textContent = reviewState.armed ? 'Waiting for a game' : 'Reviews use live Arena games';
+    document.querySelector('#review-empty p').textContent = reviewState.armed
+      ? 'Your report appears when Arena records the result.'
+      : 'Connect Player.log to follow a Draft or Sealed event. Earlier games stay out of the review.';
+    const sample = model.sessionMode === 'demo';
+    setText('review-title', reviewState.armed ? reviewState.message : sample ? 'Sample draft' : 'Game review');
+    pill.textContent = reviewState.armed ? 'WAITING' : 'OFF';
     setText('review-subtitle', reviewState.lastIgnored
       ? `${reviewState.lastIgnored.reason} Pick 42 is still waiting for the registered draft deck.`
       : reviewState.armed
         ? 'Keep Pick 42 running while you play. Recording begins when Arena starts the next game.'
-      : 'Choose your Arena log to arm post-game review.');
+      : sample ? 'Draft decisions are available for this sample.' : 'Follow Player.log to record future games.');
     return;
   }
 
@@ -295,6 +311,7 @@ function renderReview() {
     setText('review-build-label', (deviation.modeledName || 'MODEL').toUpperCase());
     const diff = byId('review-build-diff');
     diff.replaceChildren();
+    diff.parentElement.hidden = !deviation.differs;
     if (!deviation.differs) {
       setText('review-build-title', 'Matches the modeled build');
       setText('review-build-summary', `The registered 40 is exactly the modeled ${deviation.modeledName} build.`);

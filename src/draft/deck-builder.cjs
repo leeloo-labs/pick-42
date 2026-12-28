@@ -1,9 +1,12 @@
 'use strict';
 
+const { buildArchetypeContext, trophyCopies } = require('./archetype-corpus.cjs');
 const { normalizeCardName } = require('./csv.cjs');
 const {
   analyzeCardRole,
   analyzePoolSynergy,
+  curveProfile,
+  curvePressure,
   duplicateAdjustment,
   draftThemeTags,
   ferociousEnablerWeight,
@@ -172,8 +175,19 @@ function selectionCounts(selected) {
   return counts;
 }
 
-function marginalValue(card, selected, archetype, creaturePass = false) {
-  const counts = selectionCounts(selected);
+// Apply the same marginal costs to the copies actually selected for this
+// build, not to all the copies in the draft pool.
+function constructionPlan(card, selected, context, profile = curveProfile(selected)) {
+  const premium = card.roles.premiumRemoval;
+  const duplicate = duplicateAdjustment(card, selected, { kind: premium ? 'premium-removal' : null });
+  const curve = curvePressure(card, profile, card.sourceValue, { premium });
+  const trophies = premium || duplicate.candidateCopy < 2 ? null
+    : trophyCopies(context, normalizeCardName(card.name), duplicate.candidateCopy);
+  const copyScore = duplicate.score + (trophies?.score || 0);
+  return { duplicate, curve, trophies, score: copyScore + curve.score };
+}
+
+function marginalValue(card, selected, archetype, context, profile, counts) {
   const desiredCurve = { '1': 2, '2': 5, '3': 4, '4': 2, '5+': 2 };
   let value = card.deckValue;
 
@@ -182,8 +196,6 @@ function marginalValue(card, selected, archetype, creaturePass = false) {
     const need = desiredCurve[bucket] - counts.curve[bucket];
     value += need > 0 ? Math.min(4, need * 1.2) : Math.max(-4, need * 1.5);
     if (counts.creatures < 14) value += 2.5;
-  } else if (creaturePass) {
-    value -= 20;
   }
   if (card.roles.makesBody && counts.bodies < 14) value += 2.5;
   if (card.roles.interaction) value += counts.interaction < 6 ? 1.5 : Math.max(-5, (7 - counts.interaction) * 1.5);
@@ -193,40 +205,46 @@ function marginalValue(card, selected, archetype, creaturePass = false) {
   if (card.roles.ferociousPayoff) value += Math.min(2, counts.ferociousEnablers * 0.65) - (counts.ferociousEnablers ? 0 : 2);
   if (card.roles.ferociousEnabler && counts.ferociousPayoffs >= 2) value += 1.5;
 
-  const duplicateCount = selected.filter((entry) => entry.name === card.name).length;
-  if (/\bLegendary\b/i.test(card.typeLine || '')) value += duplicateAdjustment(card, selected).score;
-  else if (duplicateCount >= 2 && !card.roles.premiumRemoval) value -= (duplicateCount - 1) * 1.5;
+  value += constructionPlan(card, selected, context, profile).score;
   value += analyzePoolSynergy(card, selected).score;
   if (archetype.splashColors.length && card.splashBurden) value -= card.splashBurden * 0.5;
   return value;
 }
 
-function selectSpells(scoredCards, archetype, target = 23) {
+function selectSpells(scoredCards, archetype, context, target = 23) {
   const selected = [];
   const available = [...scoredCards];
   const eligibleCreatureCount = available.filter((card) => card.roles.creature).length;
   const creatureTarget = Math.min(14, eligibleCreatureCount);
 
+  // The pool is fixed for one sort. Score each candidate once per pass,
+  // preserving the tie-breaks and the order used by the swap search.
+  const orderByValue = (cards) => {
+    const counts = selectionCounts(selected);
+    const profile = curveProfile(selected);
+    const scores = new Map(cards.map(card => [card, marginalValue(card, selected, archetype, context, profile, counts)]));
+    cards.sort((a, b) => scores.get(b) - scores.get(a) || a.poolIndex - b.poolIndex);
+  };
   while (selected.filter((card) => card.roles.creature).length < creatureTarget && available.length) {
     const creatures = available.filter((card) => card.roles.creature);
     if (!creatures.length) break;
-    creatures.sort((a, b) => marginalValue(b, selected, archetype, true) - marginalValue(a, selected, archetype, true) || a.poolIndex - b.poolIndex);
+    orderByValue(creatures);
     const chosen = creatures[0];
     selected.push(chosen);
     available.splice(available.indexOf(chosen), 1);
   }
 
   while (selected.length < target && available.length) {
-    available.sort((a, b) => marginalValue(b, selected, archetype) - marginalValue(a, selected, archetype) || a.poolIndex - b.poolIndex);
+    orderByValue(available);
     selected.push(available.shift());
   }
 
   // Recheck against the actual deck: support in a cut card cannot enable a
-  // payoff. Repair the strongest unsupported/legendary liabilities with a
+  // payoff. Repair unsupported cards and costly repeats with a
   // bounded swap pass, accepting only improvements to the whole deck.
   const quality = (deck) => deck.reduce((sum, card, index) => sum + card.deckValue
     + analyzePoolSynergy(card, deck.filter((_, other) => other !== index)).score
-    + (/\bLegendary\b/i.test(card.typeLine || '') ? duplicateAdjustment(card, deck.slice(0, index)).score : 0), 0);
+    + constructionPlan(card, deck.slice(0, index), context).score, 0);
   for (let pass = 0; pass < 4 && available.length; pass += 1) {
     const before = quality(selected);
     let best = null;
@@ -234,8 +252,8 @@ function selectSpells(scoredCards, archetype, target = 23) {
       const card = selected[index];
       const rest = selected.filter((_, other) => other !== index);
       const unsupported = analyzePoolSynergy(card, rest).hardMissing;
-      const legend = /\bLegendary\b/i.test(card.typeLine || '') && duplicateAdjustment(card, rest).candidateCopy >= 3;
-      if (!unsupported && !legend) continue;
+      const costlyRepeat = duplicateAdjustment(card, rest, { kind: card.roles.premiumRemoval ? 'premium-removal' : null }).score <= -12;
+      if (!unsupported && !costlyRepeat) continue;
       for (let replacement = 0; replacement < available.length; replacement += 1) {
         const candidate = available[replacement];
         if (card.roles.creature && !candidate.roles.creature && selectionCounts(rest).creatures < creatureTarget) continue;
@@ -251,16 +269,19 @@ function selectSpells(scoredCards, archetype, target = 23) {
   return { selected, available };
 }
 
-function constructionEvidence(card, deck, index = -1) {
+function constructionEvidence(card, deck, context, index = -1) {
   const rest = deck.filter((_, other) => other !== index);
   const synergy = analyzePoolSynergy(card, rest);
-  const duplicate = duplicateAdjustment(card, index < 0 ? deck : deck.slice(0, index), { kind: card.roles.premiumRemoval ? 'premium-removal' : null });
+  const plan = constructionPlan(card, index < 0 ? deck : deck.slice(0, index), context);
+  const { duplicate, curve, trophies } = plan;
   const legend = /\bLegendary\b/i.test(card.typeLine || '');
   const detail = [
-    legend && duplicate.detail ? `${duplicate.score} · ${duplicate.detail}` : null,
+    duplicate.detail ? `${duplicate.score} · ${duplicate.detail}` : null,
+    curve.score ? `${curve.score} · ${curve.detail}` : null,
+    trophies ? `${trophies.score} · ${trophies.detail}` : null,
     ...synergy.reasons.map((reason) => `${rounded(reason.score)} · ${reason.detail.replace(/in pool/g, 'in deck')}`)
   ].filter(Boolean);
-  return { ...card, construction: { synergy: synergy.score, hardMissing: synergy.hardMissing, legend: legend ? duplicate.score : 0 }, reasons: [...detail, ...card.reasons] };
+  return { ...card, construction: { adjustment: plan.score, synergy: synergy.score, hardMissing: synergy.hardMissing, legend: legend ? duplicate.score : 0 }, reasons: [...detail, ...card.reasons] };
 }
 
 function groupedCards(cards) {
@@ -268,7 +289,9 @@ function groupedCards(cards) {
   for (const card of cards) {
     const key = `${normalizeCardName(card.name)}|${card.manaCost}|${card.typeLine}`;
     if (!groups.has(key)) groups.set(key, { ...card, quantity: 0 });
-    groups.get(key).quantity += 1;
+    const group = groups.get(key);
+    group.quantity += 1;
+    if (group.quantity > 1 && card.construction) group.reasons = [...new Set([...card.reasons, ...group.reasons])];
   }
   return [...groups.values()].sort((a, b) => (a.manaValue || 0) - (b.manaValue || 0) || b.deckValue - a.deckValue || a.name.localeCompare(b.name));
 }
@@ -387,14 +410,17 @@ function buildCurve(selected) {
   return curve;
 }
 
-function buildOne({ pool, seventeenLands, untapped, archetype }) {
+function buildOne({ pool, seventeenLands, untapped, archetype, archetypeCorpus, format, setCode }) {
+  const context = archetypeCorpus && setCode && format ? buildArchetypeContext({
+    pool, corpus: archetypeCorpus, setCode, format, requiredColors: archetype.baseColors || archetype.colors
+  }) : null;
   const draftedLands = pool.filter((card) => isLand(card) && !isBasicLand(card));
   const scoredCards = scorePoolCards({ cards: pool, seventeenLands, untapped, archetype });
-  const initial = selectSpells(scoredCards, archetype, 23);
+  const initial = selectSpells(scoredCards, archetype, context, 23);
   let landCount = lowCurveLandCount(initial.selected);
   let selection = initial;
   if (landCount === 16) {
-    const lowCurve = selectSpells(scoredCards, archetype, 24);
+    const lowCurve = selectSpells(scoredCards, archetype, context, 24);
     if (lowCurve.selected.length === 24) selection = lowCurve;
     else landCount = 17;
   }
@@ -411,7 +437,7 @@ function buildOne({ pool, seventeenLands, untapped, archetype }) {
     rated: ratedCount, both: sourceCoverage, total: selected.length,
     label: `${!ratedCount ? 'UNRATED BUILD' : coverage < 0.9 ? 'LIMITED DATA' : sourceCoverage === selected.length ? 'BOTH SOURCES' : 'PARTIAL DATA'} · ${ratedCount}/${selected.length} spells rated · ${sourceCoverage}/${selected.length} both sources`
   };
-  const annotated = selected.map((card, index) => constructionEvidence(card, selected, index));
+  const annotated = selected.map((card, index) => constructionEvidence(card, selected, context, index));
   const constructionNotes = [...new Set(annotated.flatMap((card) => card.reasons
     .filter((reason) => /legendary|no .*support|no .*required|no .*target|no .*equip/i.test(reason))
     .map((reason) => `${card.name}: ${reason}`)))];
@@ -428,7 +454,7 @@ function buildOne({ pool, seventeenLands, untapped, archetype }) {
     evidence,
     constructionNotes,
     mainDeck: groupedCards(annotated),
-    cuts: groupedCards(selection.available.map((card) => constructionEvidence(card, selected))),
+    cuts: groupedCards(selection.available.map((card) => constructionEvidence(card, selected, context))),
     lands: mana.lands,
     excluded: excludedCards(pool, selected, mana.lands),
     curve: buildCurve(selected),
@@ -443,7 +469,7 @@ function buildOne({ pool, seventeenLands, untapped, archetype }) {
       averageManaValue: rounded(averageManaValue, 2),
       sourceCoverage: `${sourceCoverage}/${selected.length}`
     },
-    score: complete && coverage >= 0.9 ? rounded(annotated.reduce((total, card) => total + card.deckValue + card.construction.synergy + card.construction.legend, 0) / Math.max(1, selected.length)) : null
+    score: complete && coverage >= 0.9 ? rounded(annotated.reduce((total, card) => total + card.deckValue + card.construction.synergy + card.construction.adjustment, 0) / Math.max(1, selected.length)) : null
   };
 }
 
@@ -542,9 +568,54 @@ function inferDeckArchetypes(pool, preferredLane = null) {
   return archetypes;
 }
 
-function buildLimitedDecks({ pool = [], seventeenLands = [], untapped = [], preferredLane = null }) {
+function buildSealedDecks(options) {
+  const { pool, preferredLane } = options;
+  // Sealed opens the entire pool at once. Compare constructed decks for every
+  // pair instead of treating an inferred drafting lane as a commitment.
+  const pairs = COLOR_PAIRS.map((pair) => ({
+    pair,
+    depth: pairDepth(pool, pair).score,
+    build: buildOne({ ...options, archetype: pairArchetype(pair, preferredLane) })
+  })).sort((a, b) => Number(b.build.available) - Number(a.build.available)
+    || Number(b.build.score !== null) - Number(a.build.score !== null)
+    || (b.build.score ?? 0) - (a.build.score ?? 0)
+    || a.build.mana.warnings.length - b.build.mana.warnings.length
+    || b.depth - a.depth || a.pair.id.localeCompare(b.pair.id));
+  const best = pairs[0];
+  if (!best) return [];
+  const builds = pairs.slice(0, 3).map(({ build }, index) => ({
+    ...build,
+    label: `${build.colors.join('/')} · ${index ? 'ALTERNATIVE' : 'SEALED BUILD'}`,
+    description: `One of ten two-color builds compared from your Sealed pool. ${build.score === null
+      ? 'Limited ratings evidence; complete builds are ordered by pool depth and mana requirements.'
+      : 'The displayed score combines imported ratings and visible construction adjustments.'}`
+  }));
+  // Offer a splash only when it actually improves the rated base deck and its
+  // source targets are met. A wider pool alone is not evidence for a splash.
+  if (best.build.score !== null) {
+    const splashes = COLOR_ORDER.filter((color) => !best.pair.colors.includes(color)).map((color) => {
+      const colors = orderedColors([...best.pair.colors, color]);
+      const [id, name] = THREE_COLOR_NAMES[colors.join('')];
+      const archetype = { id, name, colors, baseColors: best.pair.colors, splashColors: [color],
+        label: `${best.pair.colors.join('/')} + ${COLOR_WORDS[color].toUpperCase()} SPLASH`,
+        description: `A ${best.pair.name} base with a ${COLOR_WORDS[color].toLowerCase()} splash from your Sealed pool. Its modeled source targets are met.` };
+      return buildOne({ ...options, archetype });
+    }).filter((build) => build.available && build.score !== null && build.score > best.build.score
+      && !build.mana.warnings.length && build.mainDeck.some((card) => card.splashBurden > 0))
+      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+    if (splashes.length) builds.splice(1, 0, splashes[0]);
+  }
+  return builds.slice(0, 3);
+}
+
+function buildLimitedDecks({ pool = [], seventeenLands = [], untapped = [], preferredLane = null, format = null, setCode = null, archetypeCorpus = null }) {
+  const options = { pool, seventeenLands, untapped, preferredLane, format, setCode, archetypeCorpus };
   if (pool.filter((card) => !isBasicLand(card)).length < 23) return [];
-  return inferDeckArchetypes(pool, preferredLane).map((archetype) => buildOne({ pool, seventeenLands, untapped, archetype }));
+  if (/sealed/i.test(String(format || ''))) {
+    if (pool.some((card) => /^Arena card \d+$/.test(card.name) || !card.typeLine)) return [];
+    return buildSealedDecks(options);
+  }
+  return inferDeckArchetypes(pool, preferredLane).map((archetype) => buildOne({ ...options, archetype }));
 }
 
 module.exports = {

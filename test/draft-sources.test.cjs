@@ -318,6 +318,61 @@ test('parses percentage-point suffixes from current source exports', () => {
   assert.equal(untapped[0].games, 6700);
 });
 
+test('imports adjusted Untapped exports and keeps missing in-hand rates unrated', () => {
+  const untapped = parseUntappedCsv([
+    'id,name,Untapped.gg Rating,Avg Pick Taken (comparable to ATA),Avg Last Offered (comparable to ALSA),In Hand WR (adjusted),Not In Hand WR (adjusted),In Hand WR Δ (adjusted),In Opening Hand WR (adjusted),Played WR (adjusted),Included WR (adjusted),Popularity,In Main Deck,Games',
+    '1,"Test Captain, Explorer",–,1.5,1.6,60.1%,45.6%,+8.1% pts,57.2%,62.5%,53.1%,5.3%,5.3%,102',
+    '2,Test Scout,–,–,–,–,48.4%,-0.8% pts,–,65.5%,54.6%,2.8%,2.8%,54'
+  ].join('\n'));
+  const [captain, scout] = untapped;
+
+  assert.equal(captain.name, 'Test Captain, Explorer');
+  assert.equal(captain.sampleSizeAdjusted, true);
+  assert.equal(captain.inHandWinRate, 60.1);
+  assert.equal(captain.inHandWinRateDelta, 8.1);
+  assert.equal(captain.openingHandWinRate, 57.2);
+  assert.equal(captain.playedWinRate, 62.5);
+  assert.equal(captain.includedWinRate, 53.1);
+  assert.equal(captain.avgLastOffered, 1.6);
+  assert.equal(captain.games, 102);
+  assert.equal(scout.inHandWinRate, null);
+  assert.equal(scout.improvementInHand, -0.8);
+  assert.equal(scout.avgLastOffered, null);
+
+  const cards = untapped.map(({ name }) => ({ name, manaCost: '{1}{U}', typeLine: 'Creature' }));
+  const [rated, unrated] = scoreDraftPack({ cards, untapped });
+  assert.equal(rated.sourceCoverage, 1);
+  assert.ok(rated.reasons.includes('Untapped 60.1% in-hand (adjusted)'));
+  assert.equal(rated.metrics.impactFlag.label, 'LOW-SAMPLE IIH');
+  assert.equal(unrated.sourceCoverage, 0);
+  assert.equal(unrated.dataScore, null);
+});
+
+test('imports current unadjusted Untapped headers and the earlier delta spelling', () => {
+  const [card] = parseUntappedCsv([
+    'id,name,Avg Last Offered (comparable to ALSA),In Hand WR (comparable to GIH WR),In Hand WR Δ (comparable to IIH),In Opening Hand WR (comparable to OH WR),Played WR,Included WR,Games',
+    '1,Test Scout,5.7,54.9%,-3.4% pts,56.1%,55.7%,52.5%,"1,400"'
+  ].join('\n'));
+  assert.equal(card.sampleSizeAdjusted, undefined);
+  assert.equal(card.inHandWinRate, 54.9);
+  assert.equal(card.inHandWinRateDelta, -3.4);
+  assert.equal(card.openingHandWinRate, 56.1);
+  assert.equal(card.avgLastOffered, 5.7);
+  assert.equal(card.games, 1400);
+
+  const [earlier] = parseUntappedCsv('name,In Hand WR,In Hand WR Delta,Total Games\nTest Scout,54.9%,-3.4% pts,1400');
+  assert.equal(earlier.inHandWinRateDelta, -3.4);
+});
+
+test('adjusted Untapped exports keep the adjusted basis when both columns are present', () => {
+  const header = 'name,In Hand WR,In Hand WR (adjusted),In Hand WR Δ (adjusted)';
+  const [unrated, rated] = parseUntappedCsv(`${header}\nTest Scout,59%,,\nTest Captain,67%,60%,+1.2% pts`);
+  assert.equal(unrated.inHandWinRate, null);
+  assert.equal(rated.inHandWinRate, 60);
+  assert.equal(rated.inHandWinRateDelta, 1.2);
+  assert.throws(() => parseUntappedCsv(`${header}\nTest Scout,59%,–,`), /no usable In Hand WR/);
+});
+
 test('turns reliable extreme IIH into visible positive and negative draft flags', () => {
   const cards = [
     { name: 'Desert Were-Worm', manaCost: '{4}{R}{R}', typeLine: 'Creature — Dragon Wurm' },

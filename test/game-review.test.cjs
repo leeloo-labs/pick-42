@@ -1256,3 +1256,14 @@ test('resolved instants are never described as failing to reach the battlefield'
   const review = tracker.snapshot().latest;
   assert.ok(!review.observations.some((fact) => /never reached the battlefield/.test(fact)));
 });
+
+test('Sealed records use format caps and Traditional Sealed counts completed matches', () => {
+  assert.deepEqual(clampManualRecord('Sealed', { wins: 10, losses: 10 }), { wins: 7, losses: 3 });
+  assert.deepEqual(clampManualRecord('Traditional Sealed', { wins: 10, losses: 10 }), { wins: 4, losses: 2 });
+  const games = [true, false, true].map((won, index) => ({ id: `sealed-game-${index}`, draftId: 'sealed', matchId: 'match-one', format: 'Traditional Sealed', won }));
+  assert.equal(reviewEventGroups(games.slice(0, 1))[0].record, '0-0');
+  assert.equal(reviewEventGroups(games)[0].record, '1-0');
+  const [group] = reviewEventGroups(games, { manualRecords: { sealed: { wins: 3, losses: 1 } } });
+  assert.equal(group.record, '4-1');
+  assert.equal(group.trophy, true);
+});

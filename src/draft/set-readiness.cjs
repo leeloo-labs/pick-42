@@ -4,7 +4,7 @@ const { normalizeCardName } = require('./csv.cjs');
 const { MIN_ARCHETYPE_DECKS, normalizeFormat } = require('./archetype-corpus.cjs');
 const { SOURCE_FORMAT_LABELS, resolveRatingsSlot } = require('./source-slots.cjs');
 
-// How ready the imported data is for drafting a given set and draft type.
+// How ready the imported data is for drafting a given set and event type.
 // Everything here is measured, never assumed: a ratings slot only counts when
 // most of its rows name cards from the set, the corpus only counts decks
 // recorded for the set, and card images only count once the set's Scryfall
@@ -23,26 +23,28 @@ function ratingsReadiness(slots = [], { format = 'any', cardNames, metric }) {
     const rows = slot.data || [];
     const matched = rows.filter((row) => cardNames.has(row.key || normalizeCardName(row.name)));
     return {
-      format: slot.format, label: slot.label, legacy: Boolean(slot.legacy), count: rows.length,
+      bundled: Boolean(slot.bundled), mismatch: Boolean(slot.mismatch), format: slot.format, label: slot.label, legacy: Boolean(slot.legacy), count: rows.length,
+      sampleSizeAdjusted: Boolean(rows[0]?.sampleSizeAdjusted),
       matchRate: rowMatchRate(rows, cardNames), matchedCount: matched.length,
       usableCount: matched.filter((row) => Number.isFinite(row[metric])).length
     };
   });
-  const matching = measured.filter((slot) => slot.matchRate >= MATCH_THRESHOLD);
+  const matching = measured.filter((slot) => slot.matchRate > MATCH_THRESHOLD);
   const selected = resolveRatingsSlot(measured, format);
-  const ready = Boolean(selected && selected.matchRate >= MATCH_THRESHOLD && selected.usableCount > 0);
+  const ready = Boolean(selected && selected.matchRate > MATCH_THRESHOLD && selected.usableCount > 0);
   let detail;
   if (selected) {
     const useLabel = selected.format === 'any' && format !== 'any'
       ? `Shared fallback used for ${SOURCE_FORMAT_LABELS[format] || format}`
       : SOURCE_FORMAT_LABELS[selected.format] || selected.format;
-    const prefix = `${useLabel} · ${selected.label || 'import'}${selected.legacy ? ' · legacy import, set not assigned' : ''}`;
-    if (!selected.count) detail = `${prefix} · no ratings rows`;
+    const prefix = `${useLabel} · ${selected.label || 'import'}${selected.sampleSizeAdjusted ? ' · sample-size adjusted' : ''}${selected.legacy ? ' · legacy import, set not assigned' : ''}`;
+    if (selected.mismatch) detail = 'Saved ratings name another set. Choose a matching export.';
+    else if (!selected.count) detail = `${prefix} · no ratings rows`;
     else if (!cardNames.size) detail = `${prefix} · set verification pending`;
-    else if (selected.matchRate < MATCH_THRESHOLD) detail = `${prefix} · imported data names another set`;
+    else if (selected.matchRate <= MATCH_THRESHOLD) detail = `${prefix} · imported data names another set`;
     else if (!selected.usableCount) detail = `${prefix} · matching cards have no usable win rates`;
     else detail = `${prefix} · ${selected.usableCount}/${selected.matchedCount} matching cards rated`;
-  } else if (matching.length) detail = `${matching.map((slot) => SOURCE_FORMAT_LABELS[slot.format] || slot.format).join(', ')} ratings stored · ${format === 'any' ? 'select that draft type to view them, or import shared fallback ratings' : `import ${SOURCE_FORMAT_LABELS[format] || format} or shared fallback ratings`}`;
+  } else if (matching.length) detail = `${matching.map((slot) => SOURCE_FORMAT_LABELS[slot.format] || slot.format).join(', ')} ratings stored · ${format === 'any' ? 'select that event type to view them, or import shared fallback ratings' : `import ${SOURCE_FORMAT_LABELS[format] || format} or shared fallback ratings`}`;
   else if (measured.length) detail = format === 'any' ? 'No shared fallback ratings imported' : `No ${SOURCE_FORMAT_LABELS[format] || format} or shared fallback ratings imported`;
   else detail = 'no export imported yet';
   return { ready, detail, activeFormat: selected?.format || null, usableCount: selected?.usableCount || 0, slots: measured };
@@ -63,9 +65,9 @@ function corpusReadiness(decks = [], { set, format = 'any' }) {
   const crossFormat = target !== 'any' && exactCount < MIN_ARCHETYPE_DECKS && largestGroup(matching) >= MIN_ARCHETYPE_DECKS;
   const groupCount = crossFormat ? largestGroup(matching) : exactCount;
   const ready = groupCount >= MIN_ARCHETYPE_DECKS;
-  const formatLabels = formats.map((value) => normalizeFormat(value) === 'any' ? 'Unspecified draft type' : SOURCE_FORMAT_LABELS[normalizeFormat(value)] || value);
+  const formatLabels = formats.map((value) => normalizeFormat(value) === 'any' ? 'Unspecified event type' : SOURCE_FORMAT_LABELS[normalizeFormat(value)] || value);
   const detail = matching.length
-    ? `${matching.length} ${setCode} trophy deck${matching.length === 1 ? '' : 's'} imported · ${formatLabels.join(', ') || 'Unspecified draft type'}. Largest ${crossFormat ? 'cross-format' : 'matching'} archetype group: ${groupCount} decks (minimum ${MIN_ARCHETYPE_DECKS}).${crossFormat ? ` Cross-format advice for ${SOURCE_FORMAT_LABELS[target] || target} has reduced influence.` : ''}${ready ? ' Trophy advice activates when your drafted pool supports a matching archetype.' : ' More trophy decks sharing an archetype are needed.'}`
+    ? `${matching.length} ${setCode} trophy deck${matching.length === 1 ? '' : 's'} imported · ${formatLabels.join(', ') || 'Unspecified event type'}. Largest ${crossFormat ? 'cross-format' : 'matching'} archetype group: ${groupCount} decks (minimum ${MIN_ARCHETYPE_DECKS}).${crossFormat ? ` Cross-format advice for ${SOURCE_FORMAT_LABELS[target] || target} has reduced influence.` : ''}${ready ? ' Trophy advice activates when your pool supports a matching archetype.' : ' More trophy decks sharing an archetype are needed.'}`
     : `No trophy decks imported for ${setCode} yet.`;
   return { ready, detail, count: matching.length, formats, groupCount, crossFormat };
 
@@ -92,7 +94,7 @@ function computeSetReadiness({ set, format = 'any', cardNames = new Set(), sourc
     items,
     readyCount,
     total: items.length,
-    percent: Math.round((readyCount / items.length) * 100),
+    percent: 50 * (Number(seventeenLands.ready) + Number(untapped.ready)),
     rankingsReady,
     ratingsStatus: rankingsReady ? 'full' : (seventeenLands.ready || untapped.ready ? 'partial' : 'none'),
     complete: readyCount === items.length

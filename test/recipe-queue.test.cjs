@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildRecipeTasks, recipeProgress, taskId } = require('../src/draft/recipe-queue.js');
+const { buildRecipeTasks, recipePlan, recipeProgress, taskId } = require('../src/draft/recipe-queue.js');
 
 function sampleBuild() {
   return {
@@ -83,4 +83,38 @@ test('incomplete, oversized, and invalid-quantity decks never generate recipe in
     assert.deepEqual(buildRecipeTasks(build), []);
   }
   assert.deepEqual(buildRecipeTasks({ ...sampleBuild(), available: false }), []);
+});
+
+
+test('full-pool changes skip unchanged spells and lands and include OUT cards and trims', () => {
+  const build = sampleBuild();
+  const draft = { pool: [...build.excluded, ...build.mainDeck, build.lands[1],
+    { name: 'Marked OUT' }, { ...build.mainDeck[0] }] };
+  const plan = recipePlan(build, draft);
+  assert.equal(plan.mode, 'pool');
+  assert.deepEqual(plan.tasks.map(t => [t.card.name, t.from, t.target]), [
+    ['Marked OUT', 1, 0], ['Off-color Land', 1, 0], ['White Card', 2, 0],
+    ['Three Drop', 2, 1], ['Forest', undefined, 8], ['Swamp', undefined, 8]
+  ]);
+  assert.equal(recipePlan(build, draft, 'full').tasks.length, 8);
+  assert.equal(recipePlan(build, { ...draft, isSealed: true }).mode, 'full');
+});
+
+test('saved Arena deck diff handles basics, additions, identical decks and incomplete snapshots', () => {
+  const build = sampleBuild();
+  const mainDeck = [...build.mainDeck, ...build.lands];
+  const draft = { isSealed: true, pool: [...build.mainDeck, build.lands[1]], arenaDeck: { mainDeck } };
+  const same = recipePlan(build, draft);
+  assert.equal(same.mode, 'saved');
+  assert.equal(same.tasks.length, 0);
+  mainDeck.shift();
+  mainDeck.push({ name: 'Island', typeLine: 'Basic Land — Island', quantity: 1 });
+  const diff = recipePlan(build, draft);
+  assert.deepEqual(diff.tasks.map(t => [t.card.name, t.from, t.target]), [['Island', 1, 0], ['Three Drop', 0, 1]]);
+  mainDeck.push({ name: 'Unknown spell' });
+  assert.equal(recipePlan(build, draft).mode, 'full');
+  draft.isSealed = false;
+  draft.arenaDeck.mainDeck = [build.lands[1]];
+  assert.equal(recipePlan(build, draft).mode, 'full');
+  assert.deepEqual(recipePlan({ ...build, available: false }, draft).tasks, []);
 });

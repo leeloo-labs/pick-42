@@ -1,5 +1,6 @@
 !fixtures/*.log
 *.log
+!fixtures/sealed-course.log
 .DS_Store
 bin/
 dist/

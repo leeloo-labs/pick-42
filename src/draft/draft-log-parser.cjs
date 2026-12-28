@@ -26,19 +26,20 @@ function draftEventInfo(value) {
   const text = String(value || '');
   const normalized = text.toLowerCase().replace(/[^a-z0-9]/g, '');
   let kind = null;
-  if (normalized.includes('quickdraft')) kind = 'quick';
+  if (/^(?:TraditionalSealed|SealedTraditional|Sealed)(?:_|$)|^[A-Z0-9]+_(?:Traditional_Sealed|Sealed_Traditional|Sealed)(?:_|$)/i.test(text)) kind = normalized.includes('traditional') ? 'traditional-sealed' : 'sealed';
+  else if (normalized.includes('quickdraft')) kind = 'quick';
   else if (normalized.includes('traditionaldraft')) kind = 'traditional';
   else if (normalized.includes('picktwodraft')) kind = 'pick-two';
   else if (normalized.includes('premierdraft')) kind = 'player';
   if (!kind) return null;
 
-  const eventSet = text.match(/^(?:QuickDraft|PickTwoDraft|PremierDraft|TraditionalDraft)_([A-Z0-9]+)(?:_|$)/i)?.[1];
-  const contextSet = text.match(/^([A-Z0-9]+)_(?:Quick_Draft|Premier_Draft|Traditional_Draft|Pick_Two_Draft)(?:_|$)/i)?.[1];
+  const eventSet = text.match(/^(?:QuickDraft|PickTwoDraft|PremierDraft|TraditionalDraft|TraditionalSealed|SealedTraditional|Sealed)_([A-Z0-9]+)(?:_|$)/i)?.[1];
+  const contextSet = text.match(/^([A-Z0-9]+)_(?:Quick_Draft|Premier_Draft|Traditional_Draft|Pick_Two_Draft|Traditional_Sealed|Sealed_Traditional|Sealed)(?:_|$)/i)?.[1];
   return { kind, setCode: String(eventSet || contextSet || '').toUpperCase() || null };
 }
 
 function formatForKind(kind) {
-  return { quick: 'Quick Draft', traditional: 'Traditional Draft', 'pick-two': 'Pick Two Draft' }[kind] || 'Player Draft';
+  return { quick: 'Quick Draft', traditional: 'Traditional Draft', 'pick-two': 'Pick Two Draft', sealed: 'Sealed', 'traditional-sealed': 'Traditional Sealed' }[kind] || 'Player Draft';
 }
 
 function sameDraftContext(context, eventName) {
@@ -84,6 +85,7 @@ class DraftLogParser extends EventEmitter {
       courseId: null,
       eventName: null,
       format: null,
+      isSealed: false,
       setCode: null,
       packNumber: 1,
       pickNumber: 1,
@@ -165,6 +167,7 @@ class DraftLogParser extends EventEmitter {
       this.state.eventName = eventName;
       this.state.draftId = courseId;
       this.state.format = formatForKind(eventInfo.kind);
+      this.state.isSealed = eventInfo.kind.includes('sealed');
       this.state.setCode = eventInfo.setCode ?? this.state.setCode;
       // Human drafts run under a separate session id; the course links them explicitly.
       const sessionId = String(message.DraftId ?? message.draftId ?? '').trim();
@@ -173,9 +176,12 @@ class DraftLogParser extends EventEmitter {
     if (courseSnapshot && eventInfo && restoredPool.length) {
       this.state.draftId = courseId || String(message.draftId ?? message.DraftId ?? eventName);
       this.state.eventName = eventName;
-      this.state.packNumber = 3;
+      this.state.format = formatForKind(eventInfo.kind);
+      this.state.isSealed = eventInfo.kind.includes('sealed');
+      this.state.setCode = eventInfo.setCode ?? this.state.setCode;
+      this.state.packNumber = this.state.isSealed ? null : 3;
       // A completed Pick Two draft ends on pack 3's seventh two-card selection (3 × 7 × 2 = 42 picks).
-      this.state.pickNumber = eventInfo.kind === 'pick-two' ? 7 : 14;
+      this.state.pickNumber = this.state.isSealed ? null : eventInfo.kind === 'pick-two' ? 7 : 14;
       this.state.packCardIds = [];
       this.state.waitingForPack = false;
       this.state.pickedCardIds = restoredPool;
@@ -184,7 +190,7 @@ class DraftLogParser extends EventEmitter {
       const sideboard = deckEntries(courseDeck?.Sideboard ?? courseDeck?.sideboard);
       this.state.arenaMainDeck = mainDeck;
       this.state.arenaSideboard = sideboard;
-      this.#record('Draft pool restored', `${restoredPool.length} cards received from Arena`);
+      this.#record(this.state.isSealed ? 'Sealed pool restored' : 'Draft pool restored', `${restoredPool.length} cards received from Arena`);
       this.emit('state', this.snapshot());
       return;
     }
@@ -194,11 +200,12 @@ class DraftLogParser extends EventEmitter {
         this.emit('state', this.snapshot());
         return;
       }
+      if (this.state.isSealed) { this.state.packNumber = null; this.state.pickNumber = null; }
       this.state.packCardIds = [];
       this.state.pickedCardIds = [];
       this.state.arenaMainDeck = [];
       this.state.arenaSideboard = [];
-      this.#record('Draft course opened', eventName);
+      this.#record(this.state.isSealed ? 'Sealed event opened' : 'Draft course opened', eventName);
       this.emit('state', this.snapshot());
       return;
     }
@@ -223,7 +230,7 @@ class DraftLogParser extends EventEmitter {
     if (eventInfo) this.state.eventName = eventName;
 
     const quickDraft = /^QuickDraft_/i.test(eventName) || message.DraftPack !== undefined || message.draftPack !== undefined;
-    const setFromEvent = eventName.match(/^(?:QuickDraft|PickTwoDraft|PremierDraft|TraditionalDraft)_([A-Z0-9]+)_/i)?.[1];
+    const setFromEvent = eventName.match(/^(?:QuickDraft|PickTwoDraft|PremierDraft|TraditionalDraft|TraditionalSealed|SealedTraditional|Sealed)_([A-Z0-9]+)_/i)?.[1];
 
     const pack = cardIds(message.PackCards ?? message.packCards ?? message.DraftPack ?? message.draftPack);
     const picked = cardIds(message.PickedCards ?? message.pickedCards);
@@ -286,12 +293,12 @@ class DraftLogParser extends EventEmitter {
     const candidates = courses.filter((course) => {
       const eventName = course?.InternalEventName ?? course?.internalEventName;
       // A draft that is still running carries an empty CardPool; the active module marks it live.
-      return draftEventInfo(eventName) && (cardIds(course?.CardPool ?? course?.cardPool).length || activeDraftingModule(course));
+      return draftEventInfo(eventName) && (cardIds(course?.CardPool ?? course?.cardPool).length || activeDraftingModule(course) || (draftEventInfo(eventName)?.kind.includes('sealed') && courseModulePriority(course) >= 3));
     });
     if (!candidates.length) return null;
 
     const activeCourse = candidates.find((course) => String(course.CourseId ?? course.courseId ?? '') === this.state.courseId);
-    if (activeCourse) return activeCourse;
+    if (activeCourse && (!this.activeEventContext || sameDraftContext(this.activeEventContext, activeCourse.InternalEventName ?? activeCourse.internalEventName))) return activeCourse;
 
     const contextual = candidates.filter((course) => sameDraftContext(
       this.activeEventContext,

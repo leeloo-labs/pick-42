@@ -256,3 +256,52 @@ test('the Pick Two sample fixture drafts a full pair loop', () => {
   assert.equal(state.waitingForPack, true);
   assert.equal(state.pool[0].name, 'Fíli the Pathfinder');
 });
+
+test('restores a Sealed course with every copy, its registered deck, and no pick phase', () => {
+  const parser = new DraftLogParser({ catalog });
+  const fixture = fs.readFileSync(path.join(root, 'fixtures/sealed-course.log'), 'utf8');
+  parser.feed(fixture);
+  parser.feed(fixture);
+  const state = parser.snapshot();
+  assert.equal(state.draftId, 'sealed-fixture-course');
+  assert.equal(state.format, 'Sealed');
+  assert.equal(state.setCode, 'HOB');
+  assert.equal(state.isSealed, true);
+  assert.equal(state.pool.length, 84);
+  assert.equal(state.packNumber, null);
+  assert.equal(state.pickNumber, null);
+  assert.deepEqual(state.pack, []);
+  assert.equal(state.waitingForPack, false);
+  assert.equal(state.arenaDeck.mainDeck[0].quantity, 2);
+});
+
+test('switching event context selects Sealed over the previously active draft course', () => {
+  const parser = new DraftLogParser({ catalog });
+  const draft = { CourseId: 'draft-course', InternalEventName: 'QuickDraft_HOB_20260820', CardPool: [103382], CurrentModule: 'CreateMatch' };
+  const sealed = { CourseId: 'sealed-course', InternalEventName: 'Sealed_FRA_20260929', CardPool: [103385, 103385], CurrentModule: 'CreateMatch' };
+  parser.feed(JSON.stringify(draft));
+  parser.feed(JSON.stringify({ context: 'Sealed_FRA' }));
+  parser.feed(JSON.stringify({ Courses: [draft, sealed] }));
+  assert.equal(parser.snapshot().courseId, 'sealed-course');
+  assert.equal(parser.snapshot().setCode, 'FRA');
+  assert.equal(parser.snapshot().pool.length, 2);
+  parser.feed(JSON.stringify({ context: 'HOB_Quick_Draft' }));
+  parser.feed(JSON.stringify({ Courses: [draft, sealed] }));
+  assert.equal(parser.snapshot().courseId, 'draft-course');
+  assert.equal(parser.snapshot().isSealed, false);
+});
+
+test('recognizes Traditional Sealed separately and clears an old pool for an unopened course', () => {
+  for (const event of ['TraditionalSealed_HOB_20260820', 'SealedTraditional_HOB_20260820']) {
+    const parser = new DraftLogParser({ catalog });
+    parser.feed(fs.readFileSync(path.join(root, 'fixtures/sealed-course.log'), 'utf8'));
+    parser.feed(JSON.stringify({ Courses: [{ CourseId: 'next-course', InternalEventName: event, CardPool: [], CurrentModule: 'DeckSelect' }] }));
+    const state = parser.snapshot();
+    assert.equal(state.format, 'Traditional Sealed');
+    assert.equal(state.setCode, 'HOB');
+    assert.equal(state.isSealed, true);
+    assert.equal(state.pool.length, 0);
+    assert.equal(state.arenaDeck.mainDeck.length, 0);
+    assert.equal(state.packNumber, null);
+  }
+});

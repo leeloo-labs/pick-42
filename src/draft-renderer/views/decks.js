@@ -216,13 +216,24 @@ function renderDeckBuilder() {
   const builds = model.deckBuilds || [];
   const build = chosenBuild();
   const empty = !build;
-  byId('deck-side-panel-button').disabled = empty;
+  byId('deck-side-panel-button').hidden = empty;
+  byId('deck-fix-ratings').hidden = model.sessionMode !== 'live' || !model.draft.setCode ||
+    !['limited', 'unrated'].includes(build?.evidence?.kind);
+  byId('deck-view').classList.toggle('no-build', empty);
   byId('deck-empty').hidden = !empty;
   byId('deck-board-shell').hidden = empty;
+  const matches = model.synergies?.builds[build?.id];
+  const synergyButton = byId('deck-synergies');
+  synergyButton.hidden = !matches || !(matches.deck.length || matches.cuts.length);
+  if (!synergyButton.hidden) {
+    synergyButton.textContent = `Synergies · ${matches.deck.length} in deck · ${matches.cuts.length} with cuts`;
+    synergyButton.onclick = () => openSynergies(matches.deck.length ? 'deck' : 'cuts');
+  }
 
   const tabs = byId('deck-tabs');
   tabs.replaceChildren();
   for (const entry of builds) {
+    if (build && !entry.available && !model.draft.isSealed) continue;
     const tab = element('button', `deck-tab ${entry.id === build?.id ? 'active' : ''}`);
     const copy = element('span');
     copy.append(element('strong', '', entry.name), element('small', '', entry.label));
@@ -238,11 +249,12 @@ function renderDeckBuilder() {
   }
 
   if (!build) {
+    document.querySelector('#deck-empty h3').textContent = model.draft.isSealed ? 'Waiting for a playable build' : 'Keep drafting';
     setText('deck-name', 'Waiting for a complete pool');
     setText('deck-label', '40 CARDS');
-    setText('deck-description', 'Pick 42 will generate color suggestions after enough cards have been drafted.');
+    setText('deck-description', model.draft.isSealed ? 'Open your Sealed event in Arena to load its card pool. Pick 42 compares all ten color pairs.' : 'Pick 42 will generate color suggestions after enough cards have been drafted.');
     setText('deck-score', '—');
-    setText('deck-evidence', builds.length ? 'These color combinations need more playable spells to reach 40 cards.' : 'Waiting for enough drafted cards.');
+    setText('deck-evidence', builds.length ? 'These color combinations need more playable spells to reach 40 cards.' : (model.draft.pool.some((card) => /^Arena card \d+$/.test(card.name)) ? 'Waiting for Arena card names and rules to resolve.' : 'Waiting for enough playable pool cards.'));
     byId('deck-construction-notes').replaceChildren();
     for (const id of ['deck-total', 'deck-land-count', 'deck-creature-count', 'deck-interaction-count', 'deck-avg-mv']) setText(id, '—');
     resetDeckSidebar();
@@ -301,7 +313,7 @@ function renderDeckBuilder() {
     const row = element('div', 'mana-source-row');
     const copy = element('div');
     copy.append(element('strong', '', `${land.quantity}× ${land.name}`), element('small', '', `${(land.colors || []).join('/')} source${land.quantity === 1 ? '' : 's'}`));
-    row.append(copy, element('span', '', land.basic ? 'BASIC' : 'DRAFTED'));
+    row.append(copy, element('span', '', land.basic ? 'BASIC' : 'POOL'));
     manaList.append(row);
   }
   const warnings = build.mana.warnings || [];
@@ -326,6 +338,7 @@ function renderDeckBuilder() {
   for (const card of build.cuts.slice(0, 10)) {
     const displayCut = enrichedCard(card);
     const row = element('div', 'cut-row');
+    row.title = (card.reasons || []).join('\n');
     const cutMana = element('small', '');
     const cutPips = manaPipsElement(displayCut.manaCost);
     if (cutPips) cutMana.append(cutPips);

@@ -215,3 +215,27 @@ test('builds the preferred lane from the newest pool instead of fixed prototype 
   assert.equal(builds[0].summary.total, 40);
   assert.ok(builds.every((build) => build.id !== 'golgari' && build.id !== 'rakdos'));
 });
+
+test('Sealed compares rated builds across all pairs rather than following draft depth', () => {
+  const pool = ['W', 'U', 'B', 'R', 'G'].flatMap((color) => Array.from({ length: color === 'G' ? 24 : 15 }, (_, i) => card(`${color} creature ${i}`, `{2}{${color}}`)));
+  const seventeenLands = pool.map((entry) => ({ name: entry.name, gihWinRate: /^[WU]/.test(entry.name) ? 65 : 48, gamesInHand: 10000 }));
+  const builds = buildLimitedDecks({ pool, seventeenLands, format: 'Sealed', preferredLane: { colors: ['B', 'G'], label: 'Golgari', status: 'committed' } });
+  assert.equal(builds[0].id, 'azorius');
+  assert.equal(builds.length, 3);
+  for (const build of builds) {
+    assert.equal(build.summary.total, 40);
+    assert.equal(build.available, true);
+    assert.equal(build.evidence.kind, 'partial');
+    assert.ok(buildRecipeTasks(build).length);
+    for (const entry of build.mainDeck) assert.ok(entry.quantity <= pool.filter((card) => card.name === entry.name).length);
+    assert.equal(build.mainDeck.reduce((n, card) => n + card.quantity, 0) + build.excluded.reduce((n, card) => n + card.quantity, 0), pool.length);
+  }
+});
+
+test('Sealed without ratings preserves explicit unrated evidence and rejects unresolved card identity', () => {
+  const pool = syntheticPool();
+  const builds = buildLimitedDecks({ pool, format: 'Traditional Sealed' });
+  assert.ok(builds.some((build) => build.available));
+  assert.ok(builds.every((build) => build.score === null && build.evidence.kind === 'unrated'));
+  assert.deepEqual(buildLimitedDecks({ pool: [...pool, { name: 'Arena card 999999', typeLine: '' }], format: 'Sealed' }), []);
+});

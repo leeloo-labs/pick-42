@@ -751,6 +751,128 @@
       },
       "expect": {},
       "kind": "diagnostic"
+    },
+    {
+      "id": "fourth-draw-spell",
+      "purpose": "A fourth expensive draw spell and a redundant draw two lose to a playable creature.",
+      "input": {
+        "cards": [
+          {
+            "name": "Deep draw",
+            "manaCost": "{3}{U}{U}",
+            "typeLine": "Sorcery",
+            "rulesText": "Draw three cards."
+          },
+          {
+            "name": "Short study",
+            "manaCost": "{2}{U}",
+            "typeLine": "Instant",
+            "rulesText": "Draw two cards."
+          },
+          {
+            "name": "Early body",
+            "typeLine": "Creature",
+            "manaCost": "{1}{U}"
+          }
+        ],
+        "pool": [
+          {
+            "name": "Deep draw",
+            "manaCost": "{3}{U}{U}",
+            "typeLine": "Sorcery",
+            "rulesText": "Draw three cards.",
+            "quantity": 3
+          }
+        ],
+        "format": "Player Draft",
+        "packNumber": 3,
+        "pickNumber": 6,
+        "seventeenLands": [
+          {
+            "name": "Deep draw",
+            "gihWinRate": 58,
+            "gamesInHand": 10000
+          },
+          {
+            "name": "Short study",
+            "gihWinRate": 55,
+            "gamesInHand": 10000
+          },
+          {
+            "name": "Early body",
+            "gihWinRate": 54.6,
+            "gamesInHand": 10000
+          }
+        ]
+      },
+      "expect": {
+        "gate": "partial",
+        "top": "Early body",
+        "adjustments": [
+          {
+            "card": "Deep draw",
+            "field": "duplicate",
+            "max": -20
+          },
+          {
+            "card": "Short study",
+            "field": "curve",
+            "max": -4
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing-finisher",
+      "purpose": "A late playable five-drop can beat a higher raw two-drop in a low curve.",
+      "input": {
+        "cards": [
+          {
+            "name": "Early body",
+            "typeLine": "Creature",
+            "manaCost": "{1}{U}"
+          },
+          {
+            "name": "Late body",
+            "typeLine": "Creature",
+            "manaCost": "{4}{U}"
+          }
+        ],
+        "pool": [
+          {
+            "name": "Another early body",
+            "typeLine": "Creature",
+            "manaCost": "{1}{U}",
+            "quantity": 10
+          }
+        ],
+        "format": "Player Draft",
+        "packNumber": 3,
+        "pickNumber": 6,
+        "seventeenLands": [
+          {
+            "name": "Early body",
+            "gihWinRate": 56,
+            "gamesInHand": 10000
+          },
+          {
+            "name": "Late body",
+            "gihWinRate": 54,
+            "gamesInHand": 10000
+          }
+        ]
+      },
+      "expect": {
+        "gate": "partial",
+        "top": "Late body",
+        "adjustments": [
+          {
+            "card": "Late body",
+            "field": "curve",
+            "min": 7
+          }
+        ]
+      }
     }
   ]
 }

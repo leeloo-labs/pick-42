@@ -22,7 +22,7 @@ The companion must remain transparent and advisory:
 
 - **17Lands:** imported CSV data, including GIH win rate, games in hand, games-not-seen win rate, and IIH when present. IIH may be calculated as GIH WR minus GNS WR when necessary, but never from a fallback basis. When GIH WR is blank (young-set sample suppression), fall back per card through GD WR then GP WR with the matching game count, record `winRateBasis`, and surface it in the 17L reason chip.
 - **Untapped:** imported CSV data, including in-hand win rate, in-hand win-rate difference, and sample counts when available.
-- Source imports are per set and draft type: each 17Lands/Untapped CSV is assigned to a format slot (`any`, `premier`, `quick`, `traditional`, `pick-two`; settings key `sourceImportProfiles`; old `sourceImportPaths` and single paths remain in the unassigned legacy profile, with single paths mapped to `any`). A named set profile for that source is authoritative; otherwise preserved legacy imports remain visibly unassigned. Within the profile, the live draft resolves its exact format first, then the `any` slot; mismatched-format data is never used silently. The `any` ratings slot is labeled “Shared ratings (fallback)” in the UI: it describes reuse when an exact-format import is absent, not the formats present in a CSV. Trophy decks keep their own recorded formats.
+- Source imports are per set and draft type: each 17Lands/Untapped CSV is assigned to a format slot (`any`, `premier`, `quick`, `traditional`, `pick-two`, `sealed`, `traditional-sealed`; settings key `sourceImportProfiles`; old `sourceImportPaths` and single paths remain in the unassigned legacy profile, with single paths mapped to `any`). A named set profile for that source is authoritative; otherwise preserved legacy imports remain visibly unassigned. Within the profile, the live draft resolves its exact format first, then the `any` slot; mismatched-format data is never used silently. The `any` ratings slot is labeled “Shared ratings (fallback)” in the UI: it describes reuse when an exact-format import is absent, not the formats present in a CSV. Trophy decks keep their own recorded formats.
 - The coverage gate has a middle state: when at least 90% of a pack is covered by one source but not both, rankings run with a visible `partial` status instead of pausing; packs under 90% single-source coverage still pause.
 - **Scryfall:** public set data for card images, Oracle text, and presentation enrichment. Arena group IDs remain the live identity source.
 - **Archetype corpus:** authorized local CSV/JSON deck records, including set, format, result, archetype, and main-deck quantities. The corpus may come from a manual export, licensed feed, or offline processing of a licensed public dataset.
@@ -65,6 +65,10 @@ The blend engine exposes a confidence-aware raw score and one contextual recomme
 - Comparison scores are recorded values, never retroactively rescored and never interpreted as predicted win-rate changes.
 
 ## Deck builder and UI
+
+- Sealed and Traditional Sealed load full `CardPool` course snapshots automatically from local Arena logs, retain every copy, and open DECKS with a POOL tab. No pack/pick phase or draft lane controls appear for Sealed. `fixtures/sealed-course.log` preserves the observed schema with synthetic identifiers and cards.
+- Sealed compares all ten two-color builds instead of prioritizing an inferred draft lane. Rated complete builds sort by construction score; missing ratings stay visibly limited/unrated. Offer a splash only when it improves the rated base deck and meets modeled mana targets. Unresolved card identities pause generation. OUT choices and Recipe Mode remain event-scoped.
+- `sealed` and `traditional-sealed` have distinct ratings, corpus, readiness, and backup slots. Standard Sealed uses 7 wins/3 losses; Traditional Sealed uses 4 match wins/2 match losses. Traditional Sealed counts completed best-of-three matches, not individual games.
 
 - Generate 40-card limited decks, normally with 17 lands; use 16 only for a genuinely low curve with card flow.
 - Build suggestions come from the newest unique Arena draft course, not a fixed event-name bucket. Infer the deepest two-color pair dynamically, honor a manual lane when present, then compare a viable splash and the strongest alternative pair.
@@ -116,7 +120,7 @@ npm test
 npm run check
 ```
 
-- The test suite currently contains 237 passing tests.
+- The test suite currently contains 248 passing tests.
 - Every user-facing change that lands on `main` must also update the public download: finish by running `npm run release:mac` (requires a clean tree; it bumps the patch version, runs the suite, rebuilds the ad-hoc-signed Apple Silicon app via `scripts/package-mac.sh`, and publishes a GitHub release). The portfolio's download button points at `releases/latest/download/Pick-42-mac-arm64.zip`, so never rename the release asset.
 - Preserve local-only behavior and existing saved state when changing Electron names or data paths.
 - Add sanitized fixtures for newly observed Arena log shapes; never commit raw `Player.log` files.

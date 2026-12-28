@@ -54,3 +54,17 @@ test('saving a new profile preserves temporarily unavailable prior exports', () 
   assert.equal(saved.sos.seventeenLands.quick.path, 'new.csv');
   assert.equal(previous.sos, undefined);
 });
+
+test('Sealed imports stay distinct from Draft and Traditional Sealed, including explicit fallback', () => {
+  const store = createSourceImportStore();
+  store.remember('seventeenLands', 'draft.csv', 'premier', 'draft.csv', row('Draft card'), 'hob');
+  assert.equal(store.resolve('seventeenLands', 'Sealed', 'hob'), null);
+  store.remember('seventeenLands', 'shared.csv', 'any', 'shared.csv', row('Shared card'), 'hob');
+  assert.equal(store.resolve('seventeenLands', 'Sealed', 'hob').format, 'any');
+  store.remember('seventeenLands', 'sealed.csv', 'sealed', 'sealed.csv', row('Sealed card'), 'hob');
+  store.remember('seventeenLands', 'traditional-sealed.csv', 'traditional-sealed', 'traditional-sealed.csv', row('Traditional sealed card'), 'hob');
+  assert.equal(store.resolve('seventeenLands', 'Sealed', 'hob').data[0].name, 'Sealed card');
+  assert.equal(store.resolve('seventeenLands', 'SealedTraditional', 'hob').format, 'traditional-sealed');
+  store.remember('seventeenLands', 'empty.csv', 'sealed', 'empty.csv', [], 'hob');
+  assert.deepEqual(store.activeData({ demo: false, format: 'Sealed', setCode: 'hob' }).seventeenLands, []);
+});

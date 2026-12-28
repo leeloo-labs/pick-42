@@ -11,7 +11,6 @@ let model = null;
 let selectedName = null;
 let selectedBuildId = null;
 let activeView = 'draft';
-let viewInitialized = false;
 let rankingMode = 'contextual';
 let recipeCopyTimer = null;
 let previewCopyTimer = null;
@@ -24,7 +23,7 @@ let laneMenuOpen = false;
 const MANA_ACCENTS = Object.freeze({ W: '#d8cda9', U: '#4d9fc9', B: '#28252d', R: '#c85b48', G: '#4c925d' });
 
 const byId = (id) => document.getElementById(id);
-const { buildRecipeTasks: recipeTasks, recipeProgress } = window.Pick42Recipe;
+const { recipePlan, recipeProgress } = window.Pick42Recipe;
 const { manaPresentation, manaTokens, sortArenaCards } = window.Pick42ArenaSort;
 
 function setText(id, value) {
@@ -127,7 +126,7 @@ function configureImpactFlag(node, card, compact = false) {
   node.title = `${flag.detail}. Confidence ${card.metrics.drawImpactConfidence}%.`;
 }
 
-function configureOutlookFlag(node, card, compact = false) {
+function configureOutlookFlag(node, card) {
   const outlook = rankingMode === 'contextual' ? card?.pickOutlook : null;
   node.hidden = !outlook;
   node.className = `outlook-flag ${outlook?.kind || ''}`;
@@ -136,7 +135,7 @@ function configureOutlookFlag(node, card, compact = false) {
     node.removeAttribute('title');
     return;
   }
-  node.textContent = compact && outlook.fallback ? 'LIKELY OUT' : outlook.label;
+  node.textContent = outlook.label;
   node.title = outlook.detail;
 }
 
@@ -176,7 +175,7 @@ async function copyWithFeedback(value, labelId, idleLabel) {
     setTimeout(() => { label.textContent = idleLabel; }, 900);
     return true;
   } catch {
-    label.textContent = 'COPY FAILED · RETRY';
+    label.textContent = 'RETRY COPY';
     return false;
   }
 }

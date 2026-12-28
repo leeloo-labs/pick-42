@@ -162,13 +162,13 @@
             "packIndex": 0,
             "contextualRank": 2,
             "rawRank": 1,
-            "score": 47.6,
+            "score": 40.6,
             "dataScore": 61.7,
             "coverage": 2,
             "confidence": 82,
             "adjustments": {
               "lane": 0,
-              "duplicate": -15,
+              "duplicate": -22,
               "color": 0,
               "flexibility": 0,
               "curve": 0.7,
@@ -186,7 +186,7 @@
             },
             "outlook": null,
             "reasons": [
-              "-15 duplicate: third legendary copy is unlikely to make the 40-card deck",
+              "-22 duplicate: third legendary copy is unlikely to make the 40-card deck",
               "17L 58% GIH",
               "Untapped 58% in-hand",
               "+0.7 curve"
@@ -914,6 +914,226 @@
               "17L 61% GIH",
               "Untapped 61% in-hand",
               "+2.4 curve"
+            ]
+          }
+        ]
+      },
+      "failures": []
+    },
+    {
+      "id": "fourth-draw-spell",
+      "purpose": "A fourth expensive draw spell and a redundant draw two lose to a playable creature.",
+      "kind": "regression",
+      "inputDigest": "9d5e60ba409f8e1baa4143f1a2e8ade9f684468d94d753642aa27a991de2b772",
+      "result": {
+        "gate": "partial",
+        "recommendation": "Early body",
+        "pair": null,
+        "lane": {
+          "label": "Azorius",
+          "mode": "auto",
+          "colors": [
+            "W",
+            "U"
+          ]
+        },
+        "cards": [
+          {
+            "name": "Deep draw",
+            "packIndex": 0,
+            "contextualRank": 3,
+            "rawRank": 1,
+            "score": 29.9,
+            "dataScore": 61.8,
+            "coverage": 1,
+            "confidence": 89,
+            "adjustments": {
+              "lane": 0,
+              "duplicate": -25,
+              "color": 0,
+              "flexibility": 0,
+              "curve": -7,
+              "signal": 0,
+              "synergy": 0,
+              "interaction": 0,
+              "impact": 0,
+              "creature": 0,
+              "aggression": -0.3,
+              "control": 0.8,
+              "fixing": 0,
+              "rarity": 0,
+              "archetype": 0,
+              "poolPlan": 0
+            },
+            "outlook": "LIKELY SIDEBOARD",
+            "reasons": [
+              "-25 duplicate: copy 4 of a 5-mana draw spell · 3 already available",
+              "17L 58% GIH",
+              "-7 curve · 3 multi-card draw spells already available",
+              "+0.8 Contextual: card advantage and inevitability",
+              "Only one source matched"
+            ]
+          },
+          {
+            "name": "Short study",
+            "packIndex": 1,
+            "contextualRank": 2,
+            "rawRank": 2,
+            "score": 43.8,
+            "dataScore": 50,
+            "coverage": 1,
+            "confidence": 89,
+            "adjustments": {
+              "lane": 0,
+              "duplicate": 0,
+              "color": 0,
+              "flexibility": 0,
+              "curve": -7,
+              "signal": 0,
+              "synergy": 0,
+              "interaction": 0,
+              "impact": 0,
+              "creature": 0,
+              "aggression": 0,
+              "control": 0.8,
+              "fixing": 0,
+              "rarity": 0,
+              "archetype": 0,
+              "poolPlan": 0
+            },
+            "outlook": null,
+            "reasons": [
+              "17L 55% GIH",
+              "-7 curve · 3 multi-card draw spells already available",
+              "+0.8 Contextual: card advantage and inevitability",
+              "Only one source matched"
+            ]
+          },
+          {
+            "name": "Early body",
+            "packIndex": 2,
+            "contextualRank": 1,
+            "rawRank": 3,
+            "score": 52.2,
+            "dataScore": 48.4,
+            "coverage": 1,
+            "confidence": 89,
+            "adjustments": {
+              "lane": 0,
+              "duplicate": 0,
+              "color": 0,
+              "flexibility": 0,
+              "curve": 2.4,
+              "signal": 0,
+              "synergy": 0,
+              "interaction": 0,
+              "impact": 0,
+              "creature": 0.4,
+              "aggression": 0.9,
+              "control": 0,
+              "fixing": 0,
+              "rarity": 0,
+              "archetype": 0,
+              "poolPlan": 0
+            },
+            "outlook": null,
+            "reasons": [
+              "17L 54.6% GIH",
+              "+2.4 curve",
+              "+0.9 Contextual: efficient early pressure",
+              "Only one source matched"
+            ]
+          }
+        ]
+      },
+      "failures": []
+    },
+    {
+      "id": "missing-finisher",
+      "purpose": "A late playable five-drop can beat a higher raw two-drop in a low curve.",
+      "kind": "regression",
+      "inputDigest": "204cf3432095ebd5a66a519c3feb1300fe156cd6c66b89d97ca744ec08374e89",
+      "result": {
+        "gate": "partial",
+        "recommendation": "Late body",
+        "pair": null,
+        "lane": {
+          "label": "Azorius",
+          "mode": "auto",
+          "colors": [
+            "W",
+            "U"
+          ]
+        },
+        "cards": [
+          {
+            "name": "Early body",
+            "packIndex": 0,
+            "contextualRank": 2,
+            "rawRank": 1,
+            "score": 52.9,
+            "dataScore": 53.9,
+            "coverage": 1,
+            "confidence": 89,
+            "adjustments": {
+              "lane": 0,
+              "duplicate": 0,
+              "color": 0,
+              "flexibility": 0,
+              "curve": -2.1,
+              "signal": 0,
+              "synergy": 0,
+              "interaction": 0,
+              "impact": 0,
+              "creature": 0.4,
+              "aggression": 0.9,
+              "control": 0,
+              "fixing": 0,
+              "rarity": 0,
+              "archetype": 0,
+              "poolPlan": 0
+            },
+            "outlook": null,
+            "reasons": [
+              "17L 56% GIH",
+              "-2.1 curve",
+              "+0.9 Contextual: efficient early pressure",
+              "Only one source matched"
+            ]
+          },
+          {
+            "name": "Late body",
+            "packIndex": 1,
+            "contextualRank": 1,
+            "rawRank": 2,
+            "score": 55.3,
+            "dataScore": 46.1,
+            "coverage": 1,
+            "confidence": 89,
+            "adjustments": {
+              "lane": 0,
+              "duplicate": 0,
+              "color": 0,
+              "flexibility": 0,
+              "curve": 9.4,
+              "signal": 0,
+              "synergy": 0,
+              "interaction": 0,
+              "impact": 0,
+              "creature": 0.4,
+              "aggression": -0.7,
+              "control": 0,
+              "fixing": 0,
+              "rarity": 0,
+              "archetype": 0,
+              "poolPlan": 0
+            },
+            "outlook": null,
+            "reasons": [
+              "17L 54% GIH",
+              "+9.4 curve · fills the top end · 10 early creatures · 0 finishers",
+              "-0.7 Contextual: slow for an aggressive plan",
+              "Only one source matched"
             ]
           }
         ]

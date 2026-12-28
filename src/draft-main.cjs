@@ -16,7 +16,7 @@ const { LogTailer } = require('./core/log-tailer.cjs');
 const { VisualGuideController } = require('./draft/visual-guide-controller.cjs');
 
 app.setName('Pick 42');
-// Move the legacy Arcane-era user data (imports, reviews, recipe progress) to
+// Move the legacy user data (imports, reviews, recipe progress) to
 // the product's own directory once; a failed move keeps using the legacy path.
 const migration = migrateLegacyUserData({ appDataPath: app.getPath('appData') });
 if (migration.migrated) console.log(`Migrated user data to ${migration.userDataPath}`);
@@ -28,7 +28,8 @@ const fixturePath = (...parts) => path.join(projectRoot, 'fixtures', ...parts);
 const demoCatalog = JSON.parse(fs.readFileSync(fixturePath('demo-draft-cards.json'), 'utf8'));
 const arenaCatalogResult = loadArenaCardCatalog();
 // Keep demo cards as a fallback, but preserve Arena's richer localized rules text in live drafts.
-const catalog = { ...demoCatalog, ...arenaCatalogResult.catalog };
+const ratings = require('./draft/ratings/index.cjs');
+const catalog = ratings.catalog(demoCatalog, arenaCatalogResult.catalog);
 const tailer = new LogTailer();
 
 const ACTIVE_SET = setDefinition(DEFAULT_SET_CODE);
@@ -38,7 +39,7 @@ const scryfallCachePath = (setCode = ACTIVE_SET.code) => store.scryfallCachePath
 // Imports are copied into the app's own storage so they keep working after the
 // original download is moved, deleted, or blocked by macOS folder permissions.
 const importedCsvStoragePath = store.importedCsvStoragePath;
-const sourceStore = createSourceImportStore();
+const sourceStore = createSourceImportStore(ratings);
 const corpusStore = createCorpusStore({ catalog, manualStoragePath: manualArchetypeCorpusPath, setCodeExample: ACTIVE_SET.displayCode, io: { readText: (filePath) => fs.readFileSync(filePath, 'utf8'), writeJson: (filePath, value) => store.writeJsonResource(filePath, value, 'trophy corpus') } });
 const loadSampleSources = () => sourceStore.loadSamples({
   seventeenLands: fixturePath(ACTIVE_SET.sampleFixtures.seventeenLands),
@@ -84,6 +85,7 @@ const companion = createDraftCompanion({
     }
   },
   persistence: store.persistence,
+  synergyStorage: store.synergyStorage,
   settings: { read: readSettings, write: writeSettings },
   reviews: { read: readGameReviews, write: writeGameReviews },
   scryfall: {
@@ -105,14 +107,14 @@ const companion = createDraftCompanion({
   onState: () => sendState(),
   onScene: (nextScene) => {
     if (nextScene.inDeckBuilder) {
-      if (!suppressAutomaticBuildMode && buildModeSource !== 'manual') setCompactBuildMode(true, 'automatic');
+      if (!suppressAutomaticBuildMode && buildModeSource !== 'manual' && companion.draftState().pool.length && companion.viewModel().deckBuilds.some(build => build.available)) setCompactBuildMode(true, 'automatic');
     } else {
       suppressAutomaticBuildMode = false;
       if (buildModeSource === 'automatic') setCompactBuildMode(false);
     }
   },
   onContextChanged: () => visualGuideController?.contextChanged(),
-  onDemoStart: () => tailer.stop()
+  onDemoStart: () => { clearInterval(retryConnection); tailer.stop(); watchedLogPath = null; }
 });
 
 const viewModel = companion.viewModel;
@@ -124,7 +126,28 @@ function sendState() {
   }
 }
 
+let retryConnection;
+async function connectWhenAvailable(preferredPath) {
+  clearInterval(retryConnection);
+  const candidate = [preferredPath, ...defaultLogCandidates()].find((entry) => entry && fs.existsSync(entry));
+  if (candidate) await watchLog(candidate);
+  else {
+    // Arena may create Player.log after Pick 42 opens. Never displace a
+    // custom connection or interrupt a sample the player deliberately chose.
+    retryConnection = setInterval(() => {
+      if (watchedLogPath || companion.draftState().draftId) return clearInterval(retryConnection);
+      const found = [preferredPath, ...defaultLogCandidates()].find(entry => entry && fs.existsSync(entry));
+      if (found) {
+        clearInterval(retryConnection);
+        void watchLog(found).catch(error => setStatus({ kind: 'error', message: error.message }));
+      }
+    }, 3000);
+    retryConnection.unref();
+  }
+}
+
 async function watchLog(logPath) {
+  clearInterval(retryConnection);
   watchedLogPath = logPath;
   companion.beginLogSession();
   writeSettings({ logPath });
@@ -141,7 +164,15 @@ tailer.on('rotate', () => {
   if (buildModeSource === 'automatic') setCompactBuildMode(false);
   companion.logRotated();
 });
-tailer.on('status', (next) => setStatus(next));
+tailer.on('status', (next) => {
+  if (next.kind !== 'error') return setStatus(next);
+  const previous = watchedLogPath;
+  watchedLogPath = null;
+  companion.disconnectLog('Lost access to Player.log. Pick 42 will retry automatically.');
+  clearInterval(retryConnection);
+  retryConnection = setTimeout(() => connectWhenAvailable(previous), 3000);
+  retryConnection.unref();
+});
 
 function createWindow() {
   const display = screen.getPrimaryDisplay().workArea;
@@ -217,6 +248,17 @@ function setCompactBuildMode(enabled, source = null) {
 
 function registerIpc() {
   ipcMain.handle('draft:bootstrap', () => viewModel());
+  ipcMain.handle('draft:synergy-library', (_event, set) => companion.synergyLibrary(set));
+  ipcMain.handle('draft:import-synergy-games', async (_event, set, kind) => {
+    const choice = await dialog.showOpenDialog(draftWindow, {
+      title: 'Import ' + set + ' 17Lands ' + (kind === 'replay' ? 'replays' : kind === 'draft' ? 'picks' : 'games'),
+      properties: ['openFile'],
+      filters: [{ name: '17Lands CSV', extensions: ['csv', 'gz'] }]
+    });
+    if (choice.canceled || !choice.filePaths[0]) return null;
+    return companion.importSynergyGames(choice.filePaths[0], set, kind);
+  });
+  ipcMain.handle('draft:share-source-ratings', (_event, source, format, setCode) => companion.shareSourceRatings(source, format, setCode));
   ipcMain.handle('draft:import-source', async (_event, source, format) => {
     if (!['seventeenLands', 'untapped'].includes(source)) throw new Error('Unknown draft data source.');
     const formatKey = SOURCE_FORMATS.includes(format) ? format : 'any';
@@ -237,6 +279,7 @@ function registerIpc() {
       // Validate before replacing the app-owned copy. A bad replacement must not
       // destroy the last working import on the next restart.
       const data = sourceStore.parse(source, contents);
+      companion.validateImport(data, importSet.code);
       writeFileAtomic(storagePath, contents);
       sourceStore.remember(source, storagePath, formatKey, path.basename(chosenPath), data, importSet.code);
       writeSettings({ sourceImportProfiles: sourceStore.settingsPayload(readSettings().sourceImportProfiles) });
@@ -259,10 +302,10 @@ function registerIpc() {
     const filePath = result.filePaths[0];
     try {
       if (await isSeventeenLandsGameData(filePath)) {
-        setStatus({ kind: 'live', message: 'Processing 17Lands game data · deriving event records' });
+        setStatus({ kind: 'loading', message: 'Processing 17Lands game data · deriving event records' });
         const extraction = await extractTrophyDecksFromGameData(filePath, {
           onProgress: ({ phase, games }) => setStatus({
-            kind: 'live',
+            kind: 'loading',
             message: phase === 'records'
               ? `Processing 17Lands game data · ${games.toLocaleString()} games scanned`
               : 'Processing 17Lands game data · reconstructing trophy decks'
@@ -343,7 +386,12 @@ function registerIpc() {
   ipcMain.handle('draft:retry-set-cards', () => companion.retrySetCards());
   ipcMain.handle('draft:set-prep-format', (_event, format) => companion.setPrepFormat(format));
   ipcMain.handle('draft:start-demo', (_event, mode) => { companion.startDemo(mode); return viewModel(); });
-  ipcMain.handle('draft:advance-demo', () => { companion.advanceDemo(); return viewModel(); });
+  ipcMain.handle('draft:advance-demo', (_event, finish) => { companion.advanceDemo(finish); return viewModel(); });
+  ipcMain.handle('draft:exit-demo', async () => {
+    companion.exitDemo();
+    await connectWhenAvailable(readSettings().logPath);
+    return viewModel();
+  });
   ipcMain.handle('draft:select-build', (_event, buildId) => companion.selectBuild(buildId));
   ipcMain.handle('draft:pick-pair-for', (_event, cardName) => companion.pickPairFor(cardName));
   ipcMain.handle('draft:copy-search', (_event, text) => {
@@ -364,7 +412,9 @@ function registerIpc() {
   ipcMain.handle('draft:open-screen-settings', () => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'));
   // Links resolve at click time so they always point at the active set.
   const EXTERNAL_LINKS = {
-    seventeenLandsCardData: () => `https://www.17lands.com/card_data?expansion=${companion.activeSetInfo().displayCode}`,
+    publicData: () => 'https://www.17lands.com/public_datasets',
+    dataLicense: () => 'https://creativecommons.org/licenses/by/4.0/',
+    seventeenLandsCardData: companion.ratingsUrl,
     seventeenLandsTrophies: () => 'https://www.17lands.com/trophy_decks',
     untappedCardData: () => untappedCardDataUrl(companion.activeSetInfo().code)
   };
@@ -472,9 +522,7 @@ app.whenReady().then(async () => {
   globalShortcut.register('CommandOrControl+Shift+Right', () => sendRecipeCommand('next'));
   globalShortcut.register('CommandOrControl+Shift+Left', () => sendRecipeCommand('undo'));
 
-  const candidate = [saved.logPath, ...defaultLogCandidates()].find((entry) => entry && fs.existsSync(entry));
-  if (candidate) await watchLog(candidate);
-  else companion.startDemo();
+  await connectWhenAvailable(saved.logPath);
   // Positional OCR tracking is retained only as an experimental implementation.
   // Recipe Mode is the default and does not start screen capture automatically.
   if (saved.visualGuideEnabled) writeSettings({ visualGuideEnabled: false });

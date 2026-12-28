@@ -41,15 +41,23 @@ const writeStoredJson = (key, value) => {
   const text = JSON.stringify(value);
   localValues.set(key, text);
   const label = key.includes('settings') ? 'preferences' : key.includes('reviews') ? 'game reviews'
+    : key.includes('synergy') ? 'synergy game data'
     : key.includes('corpus') ? 'trophy corpus' : key.includes('scryfall') ? 'card images' : 'ratings imports';
   return saveQueue.save(key, label, () => localStorage.setItem(key, text));
 };
 
 const demoCatalog = demoCatalogFixture.default ?? demoCatalogFixture;
-const catalog = { ...demoCatalog };
-const catalogInfo = { count: 0, source: null };
+// Include the bonus sheets and canonical Adventure names before the first
+// log scan. An imported Arena catalog remains authoritative.
+const trkCards = require('../draft/synergies/trk-cards.json');
+const woeCards = require('../draft/synergies/woe-cards.json');
+const tdmCards = require('../draft/synergies/tdm-cards.json');
+const ratings = require('../draft/ratings/index.cjs');
+const seeded = buildCatalogFromScryfall({ cards: [...(trkCards.default ?? trkCards), ...(woeCards.default ?? woeCards), ...(tdmCards.default ?? tdmCards)] });
+const catalog = ratings.catalog(demoCatalog, seeded);
+const catalogInfo = { count: Object.keys(catalog).length, source: 'Built-in card catalog and Scryfall' };
 
-const sourceStore = createSourceImportStore();
+const sourceStore = createSourceImportStore(ratings);
 const corpusStore = createCorpusStore({
   catalog,
   manualStoragePath: () => storageKey('manual-corpus'),
@@ -62,6 +70,7 @@ const corpusStore = createCorpusStore({
 
 let companion = null;
 let watchedLogName = null;
+let reconnectAvailable = false;
 let logGeneration = 0;
 let lastLogActivityAt = null;
 let webCompactBuildMode = false;
@@ -124,7 +133,8 @@ const poller = createLogPoller({
   onError: () => {
     poller.stop();
     watchedLogName = null;
-    companion.setStatus({ kind: 'error', message: 'Lost access to Player.log · choose the file again' });
+    watchedLogHandle = null;
+    companion.disconnectLog('Lost access to Player.log. Choose the file again.');
   }
 });
 
@@ -150,8 +160,12 @@ companion = createDraftCompanion({
     write: (reviews) => writeStoredJson(storageKey('reviews'), reviews)
   },
   scryfall: scryfallAdapter,
+  synergyStorage: {
+    read: set => readStoredJson(storageKey('synergy', set.toLowerCase()), {}),
+    write: (value, set) => writeStoredJson(storageKey('synergy', set.toLowerCase()), value)
+  },
   describeLog: () => ({
-    path: watchedLogName,
+    reconnectAvailable, path: watchedLogName, snapshot: Boolean(watchedLogName && !watchedLogHandle),
     source: watchedLogName ? 'custom' : 'none',
     lastActivityAt: lastLogActivityAt,
     standardAvailable: false
@@ -287,10 +301,10 @@ async function importArenaCatalog(payload) {
 // normalized corpus file.
 async function importCorpusFromFile(file) {
   if (await isSeventeenLandsGameData(fileLineSource(file))) {
-    companion.setStatus({ kind: 'live', message: 'Processing 17Lands game data · deriving event records' });
+    companion.setStatus({ kind: 'loading', message: 'Processing 17Lands game data · deriving event records' });
     const extraction = await extractTrophyDecksFromGameData(fileLineSource(file), {
       onProgress: ({ phase, games }) => companion.setStatus({
-        kind: 'live',
+        kind: 'loading',
         message: phase === 'records'
           ? `Processing 17Lands game data · ${games.toLocaleString()} games scanned`
           : 'Processing 17Lands game data · reconstructing trophy decks'
@@ -318,7 +332,9 @@ async function importCorpusFromFile(file) {
 }
 
 const EXTERNAL_LINKS = {
-  seventeenLandsCardData: () => `https://www.17lands.com/card_data?expansion=${companion.activeSetInfo().displayCode}`,
+  publicData: () => 'https://www.17lands.com/public_datasets',
+  dataLicense: () => 'https://creativecommons.org/licenses/by/4.0/',
+  seventeenLandsCardData: companion.ratingsUrl,
   seventeenLandsTrophies: () => 'https://www.17lands.com/trophy_decks',
   untappedCardData: () => untappedCardDataUrl(companion.activeSetInfo().code)
 };
@@ -340,7 +356,7 @@ async function importLogSnapshot(file) {
   }
   if (generation !== logGeneration) return;
   companion.feedLog(text);
-  companion.completeLogScan();
+  companion.completeLogScan({ snapshot: true });
   lastLogActivityAt = Date.now();
   const unresolved = companion.draftState().pool.filter((card) => /^Arena card \d+$/.test(card.name)).length;
   companion.setStatus({
@@ -461,6 +477,16 @@ window.draftCompanion = {
   previewBackup: async (text, recipes) => companion.previewBackup(text, recipes),
   restoreBackup: async (token, recipes) => companion.restoreBackup(token, recipes),
   bootstrap: async () => companion.viewModel(),
+  synergyLibrary: async set => companion.synergyLibrary(set),
+  importSynergyGames: async (set, kind) => {
+    const handle = await pickFile({
+      description: set + ' 17Lands ' + (kind === 'replay' ? 'replays' : kind === 'draft' ? 'picks' : 'games'),
+      accept: { 'text/csv': ['.csv'], 'application/gzip': ['.gz'] }
+    });
+    if (!handle) return null;
+    return companion.importSynergyGames(fileLineSource(await handle.getFile()), set, kind);
+  },
+  shareSourceRatings: async (source, format, setCode) => companion.shareSourceRatings(source, format, setCode),
   importSource: async (source, format) => {
     if (!['seventeenLands', 'untapped'].includes(source)) throw new Error('Unknown draft data source.');
     const formatKey = SOURCE_FORMATS.includes(format) ? format : 'any';
@@ -470,6 +496,7 @@ window.draftCompanion = {
     try {
       const text = await (await handle.getFile()).text();
       const sourceName = source === 'seventeenLands' ? '17Lands' : 'Untapped';
+      companion.validateImport(sourceStore.parse(source, text), importSet.code);
       const data = rememberWebImport(source, formatKey, handle.name, text, importSet.code);
       companion.setStatus({ kind: 'live', message: `${sourceName} · ${importSet.displayCode} · ${SOURCE_FORMAT_LABELS[formatKey]} · ${data.length} rows imported` });
     } catch (error) {
@@ -532,8 +559,13 @@ window.draftCompanion = {
     companion.startDemo(mode);
     return companion.viewModel();
   },
-  advanceDemo: async () => {
-    companion.advanceDemo();
+  exitDemo: async () => {
+    companion.exitDemo();
+    await resumeStoredLog({ gesture: true });
+    return companion.viewModel();
+  },
+  advanceDemo: async (finish) => {
+    companion.advanceDemo(finish);
     return companion.viewModel();
   },
   pickPairFor: async (cardName) => companion.pickPairFor(cardName),
@@ -573,7 +605,7 @@ window.draftCompanion = {
 };
 
 // Boot: samples, persisted preferences and data, then the remembered log when
-// its permission survived the visit, otherwise the sample draft.
+// its permission survived the visit, otherwise the connection screen.
 sourceStore.setSamples({
   seventeenLands: sourceStore.parse('seventeenLands', asText(sampleSeventeenLandsCsv)),
   untapped: sourceStore.parse('untapped', asText(sampleUntappedCsv))
@@ -588,13 +620,13 @@ void (async () => {
   companion.hydrateDecisionHistory(await loadData(storageKey('decisions')));
   const storedCatalog = await loadData(CATALOG_DATA_KEY);
   if (storedCatalog?.cards) applyArenaCatalog(storedCatalog);
-  if (await resumeStoredLog({ gesture: false })) return;
+  if (watchedLogName || companion.draftState().draftId || await resumeStoredLog({ gesture: false })) return;
   const remembered = await loadHandle(LOG_HANDLE_KEY);
-  companion.startDemo();
-  if (remembered) {
+  if (remembered && !watchedLogName && !companion.draftState().draftId) {
+    reconnectAvailable = true;
     companion.setStatus({
-      kind: 'demo',
-      message: `Sample draft active · click LOG ▸ BROWSE to resume watching ${remembered.name}`
+      kind: 'idle',
+      message: `Reconnect ${remembered.name} to resume following Arena.`
     });
   }
 })();

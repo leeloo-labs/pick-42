@@ -151,6 +151,6 @@ test('corpus preparation distinguishes stored lists from enough matching archety
   const full = prep(decks);
   assert.equal(full.ready, true); assert.equal(full.crossFormat, true);
   assert.match(full.detail, /Cross-format advice for Quick Draft has reduced influence/);
-  assert.match(full.detail, /Trophy advice activates when your drafted pool supports a matching archetype/);
+  assert.match(full.detail, /Trophy advice activates when your pool supports a matching archetype/);
   assert.equal(prep(decks.map((deck, i) => ({ ...deck, archetype: `Build ${i}` }))).ready, false);
 });

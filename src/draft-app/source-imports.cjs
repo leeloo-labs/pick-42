@@ -6,11 +6,12 @@ const { SOURCE_FORMAT_LABELS, resolveRatingsSlot } = require('../draft/source-sl
 const { parseSeventeenLandsCsv } = require('../draft/sources/seventeenlands.cjs');
 const { parseUntappedCsv } = require('../draft/sources/untapped.cjs');
 
-const SOURCE_FORMATS = ['any', 'premier', 'quick', 'traditional', 'pick-two'];
+const EMPTY = Object.freeze([]);
+const SOURCE_FORMATS = ['any', 'premier', 'quick', 'traditional', 'pick-two', 'sealed', 'traditional-sealed'];
 
 // Holds every imported 17Lands/Untapped CSV by draft-type slot plus the bundled
 // sample rows, and answers which data feeds a given live format.
-function createSourceImportStore() {
+function createSourceImportStore(library = null) {
   const profiles = Object.create(null);
   const profileKey = (setCode) => /^[a-z0-9]{1,12}$/.test(String(setCode || '').toLowerCase()) ? String(setCode).toLowerCase() : 'legacy';
   const profile = (setCode) => profiles[profileKey(setCode)] ||= { seventeenLands: {}, untapped: {} };
@@ -18,6 +19,20 @@ function createSourceImportStore() {
     const selected = profile(setCode)[source];
     return Object.keys(selected).length ? selected : profile('legacy')[source];
   };
+  // Keep the built-ins out of the user's files, preferences and backups.
+  const checked = new WeakMap();
+  const knownNames = new Map();
+  function matches(entry, names) {
+    if (!names?.size) return true;
+    if (!checked.has(entry)) checked.set(entry, new WeakMap());
+    const results = checked.get(entry);
+    if (!results.has(names)) {
+      const n = entry.data.filter(row => names.has(row.key)).length;
+      results.set(names, n > 0 && n * 2 > entry.data.length);
+    }
+    return results.get(names);
+  }
+  const bundled = code => library?.profile(profileKey(code));
   let samples = { seventeenLands: [], untapped: [] };
 
   const parse = (source, text) => (source === 'seventeenLands' ? parseSeventeenLandsCsv(text) : parseUntappedCsv(text));
@@ -45,13 +60,30 @@ function createSourceImportStore() {
     });
   };
 
+  function validateImport(data, setCode, names) {
+    const keys = bundled(setCode)?.names || names;
+    if (!matches({ data }, keys)) throw new Error('The card names do not match ' + setCode.toUpperCase() + '. The previous ratings are unchanged.');
+    if (!data.some(r => (!keys?.size || keys.has(r.key)) && Number.isFinite(r.gihWinRate ?? r.inHandWinRate))) {
+      throw new Error('No matching cards have a usable win rate. The previous ratings are unchanged.');
+    }
+  }
+
   // The live draft's format selects its matching import; the all-formats slot backs it up.
   const resolve = (source, format, setCode = 'legacy') => resolveRatingsSlot(slotEntries(source, setCode), format);
 
-  // Every real import with its parsed rows, for set-readiness measurement.
+  // An explicit exact import wins, even if it needs repair. A built-in
+  // applies only to its exact event. Never assign a legacy file by guessing.
   const slotEntries = (source, setCode = 'legacy') => {
     const imports = selectedImports(source, setCode);
-    return SOURCE_FORMATS.filter((format) => imports[format]).map((format) => ({ format, ...imports[format] }));
+    const pack = bundled(setCode);
+    const slots = source === 'seventeenLands' ? pack?.slots : null;
+    return SOURCE_FORMATS.flatMap(format => {
+      const entry = imports[format];
+      if (slots?.[format] && (!entry || entry.legacy)) return [slots[format]];
+      if (!entry) return [];
+      const mismatch = !matches(entry, pack?.names || knownNames.get(profileKey(setCode)));
+      return [{ format, ...entry, mismatch, data: mismatch ? [] : entry.data }];
+    });
   };
 
   const inventory = (source, setCode = 'legacy') => {
@@ -69,12 +101,12 @@ function createSourceImportStore() {
     if (demo) {
       return { kind: 'sample', label: sampleLabel, count: samples[source].length, activeFormat: null, imports: inventory(source, setCode) };
     }
-    const resolved = resolve(source, format, setCode);
+    const resolved = setCode ? resolve(source, format, setCode) : null;
     return {
-      kind: resolved ? 'import' : 'none',
+      kind: resolved?.mismatch ? 'mismatch' : resolved?.bundled ? 'bundled' : resolved ? 'import' : 'none',
       legacy: Boolean(resolved?.legacy),
       setCode: profileKey(setCode),
-      label: resolved ? `${resolved.label} · ${SOURCE_FORMAT_LABELS[resolved.format]}${resolved.legacy ? ' · legacy import' : ''}` : `No ${source === 'seventeenLands' ? '17Lands' : 'Untapped'} import for this draft type`,
+      label: resolved ? `${resolved.label} · ${SOURCE_FORMAT_LABELS[resolved.format]}${resolved.legacy ? ' · legacy import' : ''}` : `No ${source === 'seventeenLands' ? '17Lands' : 'Untapped'} import for this event type`,
       count: resolved ? resolved.count : 0,
       activeFormat: resolved ? resolved.format : null,
       imports: inventory(source, setCode)
@@ -97,13 +129,19 @@ function createSourceImportStore() {
 
   const activeData = ({ demo, format, setCode = 'legacy' }) => {
     if (demo) return { ...samples };
+    if (!setCode) return { seventeenLands: EMPTY, untapped: EMPTY };
     return {
-      seventeenLands: resolve('seventeenLands', format, setCode)?.data || [],
-      untapped: resolve('untapped', format, setCode)?.data || []
+      seventeenLands: resolve('seventeenLands', format, setCode)?.data || EMPTY,
+      untapped: resolve('untapped', format, setCode)?.data || EMPTY
     };
   };
 
   return {
+    available: library?.available || [],
+    bundled, validateImport,
+    registerNames(code, names) {
+      if (names.size && !bundled(code)) knownNames.set(profileKey(code), names);
+    },
     backupEntries: () => Object.entries(profiles).flatMap(([setCode, imports]) => ['seventeenLands', 'untapped'].flatMap((source) => Object.entries(imports[source]).map(([format, entry]) => ({ setCode, source, format, label: entry.label, data: entry.data })))),
     parse,
     remember,

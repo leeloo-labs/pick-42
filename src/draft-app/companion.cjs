@@ -2,11 +2,13 @@
 
 const {
   inferDraftLane,
+  manaValue,
   recommendPickTwoPair,
   scoreDraftPack
 } = require('../draft/blend-engine.cjs');
 const { ratingsCsv, portableSettings, validateBackup, validateRecipes, planRestore, clone } = require('../draft/local-backup.cjs');
 const { createDecisionHistory, contentId } = require('../draft/decision-history.cjs');
+const { createSpotter, spotInteractions } = require('../draft/synergies/spotter.cjs');
 const { normalizeCardName } = require('../draft/csv.cjs');
 const { exclusionKeysForDraft, filterActivePool, updatePoolExclusion } = require('../draft/pool-plan.cjs');
 const { evaluateRecommendationGate, presentDraftRecommendations } = require('../draft/coverage-gate.cjs');
@@ -27,7 +29,7 @@ const {
 const { buildScryfallIndex, findScryfallCard } = require('../draft/scryfall.cjs');
 const { computeSetReadiness } = require('../draft/set-readiness.cjs');
 const { knownSetDefinitions, normalizeSetCatalog, setDefinition, untappedCardDataUrl, validSetCode } = require('../draft/set-definitions.cjs');
-const { SOURCE_FORMATS } = require('./source-imports.cjs');
+const { SOURCE_FORMATS, SOURCE_FORMAT_LABELS } = require('./source-imports.cjs');
 const { ArenaLogParser } = require('../core/arena-log-parser.cjs');
 const { ArenaSceneTracker } = require('../core/arena-scene-tracker.cjs');
 const { SAMPLE_COURSE_ID, createDemoDriver } = require('./demo-driver.cjs');
@@ -48,6 +50,7 @@ function createDraftCompanion({
   reviews,
   decisions = { read: () => null, write: () => {} },
   backupStorage = null,
+  synergyStorage = null,
   persistence = { labels: () => [], retry: async () => {} },
   scryfall = null,
   describeLog = () => ({ path: null, source: 'none', lastActivityAt: null, standardAvailable: false }),
@@ -65,6 +68,7 @@ function createDraftCompanion({
   const sceneTracker = new ArenaSceneTracker();
 
   const decisionHistory = createDecisionHistory({ write: decisions.write });
+  const spotter = createSpotter(synergyStorage);
   let decisionRecording = false;
   const fingerprintCache = new WeakMap();
   let pendingRestore = null;
@@ -75,8 +79,8 @@ function createDraftCompanion({
   // active. It follows live drafts and the SET PREP picker; the demo sample
   // universe stays pinned to the boot set, which ships fixtures.
   let currentSet = activeSet;
-  let prepFormat = 'any';
-  let setCatalog = [];
+  let prepFormat = 'premier';
+  let setCatalog = [...sourceStore.available];
   let setCatalogStatus = { kind: 'idle', message: '' };
   let scryfallLoadToken = 0;
   // Wins and losses entered by hand for games played away from this machine
@@ -89,7 +93,7 @@ function createDraftCompanion({
   // Session identity changes only through the log/demo lifecycle. Import
   // progress and errors are notifications, never a choice of ratings data.
   let sessionMode = 'idle';
-  let status = { kind: 'demo', message: `Sample ${activeSet.displayCode} pack · import current exports when ready` };
+  let status = { kind: 'idle', message: 'Waiting for Arena' };
   let lanePreference = null;
   let poolExclusionPreference = null;
   let selectedBuildId = null;
@@ -104,7 +108,8 @@ function createDraftCompanion({
     message: 'Loading Scryfall card images'
   };
 
-  const notify = () => { captureDecision(); onState(); };
+  let dealingSample = false;
+  const notify = () => { captureDecision(); if (!dealingSample) onState(); };
 
   function setStatus(next) {
     status = next;
@@ -169,17 +174,21 @@ function createDraftCompanion({
     for (const card of pool) {
       const symbols = String(card.manaCost || '').match(/[WUBRG]/g) || [];
       for (const color of new Set(symbols)) colors[color] += 1;
-      const generic = Number(String(card.manaCost || '').match(/\{(\d+)\}/)?.[1] || 0);
-      const manaValue = generic + symbols.length;
-      const bucket = manaValue >= 5 ? '5+' : String(Math.max(1, manaValue));
+      if (/\bLand\b/i.test(card.typeLine || '')) continue;
+      const value = manaValue(card.manaCost);
+      const bucket = value >= 5 ? '5+' : String(value);
       curve[bucket] = (curve[bucket] || 0) + 1;
       if (/Creature/i.test(card.typeLine || '')) creatures += 1;
     }
     return { curve, colors, creatures, total: pool.length };
   }
 
-  const activeSourceData = () => sourceStore.activeData({ demo: sessionMode === 'demo', format: draftState.format, setCode: draftState.setCode || currentSet.code });
-  const resolveSourceImport = (source, format = draftState.format, setCode = draftState.setCode || currentSet.code) => sourceStore.resolve(source, format, setCode);
+  // Settings describe the user's import target. They never identify a live pack.
+  const sourceContext = () => ({
+    demo: sessionMode === 'demo', format: draftState.format, setCode: draftState.setCode
+  });
+  const activeSourceData = () => sourceStore.activeData(sourceContext());
+  const resolveSourceImport = (source, format = draftState.format, setCode = draftState.setCode) => setCode ? sourceStore.resolve(source, format, setCode) : null;
 
   function draftScopeId() {
     return String(draftState.draftId || (sessionMode === 'demo' ? `demo-${activeSet.code}` : 'unidentified-draft'));
@@ -209,14 +218,25 @@ function createDraftCompanion({
     });
   }
 
+  let buildCache = null;
   function currentDeckBuilds(preferredLane = currentDraftLane()) {
     const activeSources = activeSourceData();
-    return buildLimitedDecks({
-      pool: activeDraftPool(),
+    const pool = activeDraftPool();
+    // Rating arrays are replaced on import. A repeated render can therefore
+    // skip deck construction without serializing several hundred ratings.
+    const archetypeCorpus = corpusStore.corpus();
+    const cacheKey = JSON.stringify([draftScopeId(), pool, draftState.setCode, draftState.format, preferredLane?.colors, preferredLane?.label]);
+    if (buildCache?.key === cacheKey && buildCache.archetypeCorpus === archetypeCorpus && buildCache.seventeenLands === activeSources.seventeenLands
+      && buildCache.untapped === activeSources.untapped) return buildCache.builds;
+    const builds = buildLimitedDecks({
+      pool, archetypeCorpus, setCode: draftState.setCode,
       seventeenLands: activeSources.seventeenLands,
       untapped: activeSources.untapped,
-      preferredLane
+      preferredLane,
+      format: draftState.format
     });
+    buildCache = { key: cacheKey, ...activeSources, archetypeCorpus, builds };
+    return builds;
   }
 
   function colorsForLand(card) {
@@ -371,13 +391,23 @@ function createDraftCompanion({
   }
 
   function recommendationGate(recommendations) {
-    return evaluateRecommendationGate({
+    const gate = evaluateRecommendationGate({
       recommendations,
       demo: sessionMode === 'demo',
       hasSeventeenLands: Boolean(resolveSourceImport('seventeenLands')),
       hasUntapped: Boolean(resolveSourceImport('untapped')),
       contextLabel: [draftState.setCode, draftState.format].filter(Boolean).join(' ') || 'this set'
     });
+    if (gate.total && sessionMode !== 'demo' && !draftState.setCode) {
+      return { ...gate, ready: false, kind: 'identity', message: 'Waiting for Arena to identify the set. Open the event in Arena.' };
+    }
+    if (gate.kind === 'missing-sources') {
+      const setCode = draftState.setCode || currentSet.code;
+      const alternatives = ['seventeenLands', 'untapped'].filter((source) => !resolveSourceImport(source))
+        .flatMap((source) => sourceStore.slotEntries(source, setCode).filter((slot) => !slot.legacy && !slot.bundled && !slot.mismatch && slot.count > 0).map((slot) => SOURCE_FORMAT_LABELS[slot.format]));
+      if (alternatives.length) gate.message += ` ${[...new Set(alternatives)].join(', ')} ratings are stored for ${String(setCode).toUpperCase()}. In Settings, share those ratings as fallback to reuse them for this event.`;
+    }
+    return gate;
   }
 
   function applyScryfallPayload(payload, source = payload?.source || 'cache') {
@@ -387,6 +417,7 @@ function createDraftCompanion({
       rememberPrepSet(currentSet);
     }
     scryfallIndex = buildScryfallIndex(payload.cards);
+    sourceStore.registerNames(currentSet.code, new Set(Object.keys(scryfallIndex)));
     scryfallState = {
       kind: 'ready',
       setCode: payload.setCode || currentSet.code,
@@ -539,7 +570,7 @@ function createDraftCompanion({
 
   // Answers "if I take this card first, what pairs with it?" for the live Pick Two pack.
   function pickPairFor(firstName) {
-    if (normalizeFormat(draftState.format) !== 'pick-two') return null;
+    if (!draftState.setCode || normalizeFormat(draftState.format) !== 'pick-two') return null;
     const args = pickPairScoringArgs();
     const recommendations = scoreDraftPack({ cards: draftState.pack, ...args });
     if (!recommendationGate(recommendations).ready) return null;
@@ -590,7 +621,9 @@ function createDraftCompanion({
       : null;
     return {
       decisionHistory: { entries: decisionHistory.list(), maxDrafts: decisionHistory.maxDrafts },
+      synergies: spotInteractions({ draft: draftState, pool: modelingPool, excludedNames, builds: deckBuilds, prepFormat, prepSet: currentSet.code }),
       draft: draftState,
+      draftFormat: normalizeFormat(draftState.format),
       recommendations: presentDraftRecommendations(recommendations, gate),
       deckBuilds,
       selectedBuildId,
@@ -603,8 +636,8 @@ function createDraftCompanion({
       },
       poolPlan: { excludedNames },
       sources: {
-        seventeenLands: sourceStore.viewState('seventeenLands', { demo: sessionMode === 'demo', format: draftState.format, setCode: draftState.setCode || currentSet.code }),
-        untapped: sourceStore.viewState('untapped', { demo: sessionMode === 'demo', format: draftState.format, setCode: draftState.setCode || currentSet.code })
+        seventeenLands: sourceStore.viewState('seventeenLands', sourceContext()),
+        untapped: sourceStore.viewState('untapped', sourceContext())
       },
       archetypeCorpus: {
         source: corpusStore.sourceInfo(),
@@ -668,7 +701,7 @@ function createDraftCompanion({
       ...computeSetReadiness({
         set: currentSet,
         format: prepFormat,
-        cardNames: scryfallReady ? new Set(Object.keys(scryfallIndex)) : new Set(),
+        cardNames: sourceStore.bundled(currentSet.code)?.names || (scryfallReady ? new Set(Object.keys(scryfallIndex)) : new Set()),
         sources: {
           seventeenLands: sourceStore.slotEntries('seventeenLands', currentSet.code),
           untapped: sourceStore.slotEntries('untapped', currentSet.code)
@@ -676,6 +709,7 @@ function createDraftCompanion({
         corpusDecks: corpusStore.corpus()?.decks || [],
         images: { ready: scryfallReady, detail: scryfallState.message }
       }),
+      builtIns: sourceStore.available,
       availableSets: [...available.values()].sort((a, b) => (b.releasedAt || '').localeCompare(a.releasedAt || '') || a.name.localeCompare(b.name)).map((entry) => ({
         code: entry.code,
         displayCode: entry.displayCode,
@@ -698,13 +732,14 @@ function createDraftCompanion({
     onStatus: (next) => setStatus(next),
     onBeforeStart: () => {
       decisionHistory.resetSample();
-      decisionRecording = true;
+      decisionRecording = false;
       sessionMode = 'demo';
       onDemoStart();
       reviewArmed = false;
       matchParser.reset();
       reviewMatchDecisions.clear();
       reviewTracker.disarm();
+      decisionRecording = true;
     },
     choosePickNames: (count) => {
       if (count === 2) {
@@ -742,7 +777,11 @@ function createDraftCompanion({
     // A live draft names its own set; follow it so images, links, and
     // readiness all point at what is actually being drafted.
     const liveSetCode = String(nextState.setCode || '').trim().toLowerCase();
-    if (liveSetCode && sessionMode === 'live' && liveSetCode !== currentSet.code) applySetChange(liveSetCode);
+    if (liveSetCode && sessionMode === 'live') {
+      if (liveSetCode !== currentSet.code) applySetChange(liveSetCode);
+      const format = normalizeFormat(nextState.format);
+      if (format !== 'any' && SOURCE_FORMATS.includes(format)) prepFormat = format;
+    }
     onContextChanged();
     notify();
   });
@@ -793,7 +832,7 @@ function createDraftCompanion({
 
   // Called once the transport finishes its initial historical scan: only games
   // played from here on count, so an old match is never mistaken for a new one.
-  function completeLogScan() {
+  function completeLogScan({ snapshot = false } = {}) {
     migrateLegacyDraftPreferences(draftState);
     if (selectedBuildId && !currentDeckBuilds().some((build) => build.available && build.id === selectedBuildId)) {
       selectedBuildId = null;
@@ -802,6 +841,7 @@ function createDraftCompanion({
     rebuildLatestLegacyReview();
     matchParser.reset();
     reviewMatchDecisions.clear();
+    if (snapshot) { reviewTracker.disarm(); return; }
     reviewTracker.arm(reviewContext());
     reviewArmed = true;
     decisionRecording = true;
@@ -823,7 +863,7 @@ function createDraftCompanion({
     delete manualRecords[SAMPLE_COURSE_ID];
     persistReviews();
     const saved = settings.read();
-    setCatalog = normalizeSetCatalog(saved.setCatalog);
+    setCatalog = normalizeSetCatalog([...sourceStore.available, ...normalizeSetCatalog(saved.setCatalog)]);
     lanePreference = saved.lanePreference && ['lock-no-splash', 'lock-splash', 'stay-open'].includes(saved.lanePreference.mode)
       ? saved.lanePreference
       : null;
@@ -831,14 +871,14 @@ function createDraftCompanion({
       ? saved.poolExclusions
       : null;
     selectedBuildId = String(saved.selectedBuildId || '').trim() || null;
-    if (validSetCode(saved.activeSetCode)) {
-      const restored = prepSetDefinition(saved.activeSetCode);
+    if (validSetCode(saved.activeSetCode) || sourceStore.available.length) {
+      const restored = prepSetDefinition(validSetCode(saved.activeSetCode) ? saved.activeSetCode : sourceStore.available[0].code);
       if (restored.code !== currentSet.code) {
         currentSet = restored;
         scryfallState = { ...scryfallState, setCode: restored.code, setName: restored.name };
       }
     }
-    prepFormat = SOURCE_FORMATS.includes(saved.prepFormat) ? saved.prepFormat : 'any';
+    prepFormat = SOURCE_FORMATS.includes(saved.prepFormat) ? saved.prepFormat : 'premier';
     return saved;
   }
 
@@ -859,6 +899,8 @@ function createDraftCompanion({
   return {
     viewModel,
     exportBackup, previewBackup, restoreBackup,
+    synergyLibrary: spotter.library,
+    importSynergyGames: spotter.importGames,
     hydrate,
     hydrateDecisionHistory: (value) => decisionHistory.hydrate(value),
     decisionDetails: (id) => decisionHistory.details(id),
@@ -871,6 +913,12 @@ function createDraftCompanion({
     draftScopeId,
     currentDraftLane,
     beginLogSession,
+    disconnectLog(message) {
+      beginLogSession();
+      sessionMode = 'idle';
+      reviewTracker.disarm();
+      setStatus({ kind: 'error', message });
+    },
     feedLog,
     completeLogScan,
     logRotated,
@@ -879,7 +927,26 @@ function createDraftCompanion({
     async retrySetCards() { await initializeScryfall(); return viewModel(); },
     augmentCatalog,
     startDemo: (mode) => demoDriver.start(mode),
-    advanceDemo: () => { if (sessionMode === 'demo') demoDriver.advance(); },
+    advanceDemo(finish = false) {
+      if (sessionMode !== 'demo' || demoDriver.state()?.done) return;
+      dealingSample = true;
+      try {
+        const steps = finish ? 42 : 1;
+        for (let i = 0; i < steps && !demoDriver.state().done; i++) demoDriver.advance();
+      } finally {
+        dealingSample = false;
+        onState();
+      }
+    },
+    exitDemo() {
+      if (sessionMode !== 'demo') return;
+      sessionMode = 'idle';
+      decisionRecording = false;
+      decisionHistory.resetSample();
+      parser.reset();
+      draftState = parser.snapshot();
+      setStatus({ kind: 'idle', message: 'Waiting for Arena' });
+    },
     sceneSnapshot: () => sceneTracker.snapshot(),
     setLanePreference(requestedMode) {
       const mode = String(requestedMode || 'auto');
@@ -914,7 +981,31 @@ function createDraftCompanion({
       notify();
       return viewModel();
     },
+    shareSourceRatings(source, format, setCode) {
+      if (!['seventeenLands', 'untapped'].includes(source) || !SOURCE_FORMATS.includes(format) || format === 'any') throw new Error('Choose an imported event type to share.');
+      if (setCode !== currentSet.code) throw new Error('The selected set changed. Choose the ratings again.');
+      const slots = sourceStore.slotEntries(source, setCode);
+      if (slots.some((slot) => slot.format === 'any')) throw new Error('Shared ratings already exist. Import a replacement CSV to change them.');
+      const entry = slots.find((slot) => slot.format === format && !slot.legacy && !slot.bundled && !slot.mismatch && slot.count > 0);
+      if (!entry) throw new Error('No ratings imported for this set and event type.');
+      if (!backupStorage) throw new Error('Ratings storage is unavailable.');
+      // Persist an independent snapshot through the same adapters as portable
+      // ratings restores. Replacing the original import cannot change it later.
+      backupStorage.rating({ source, setCode, format: 'any', label: `${entry.label} · shared from ${SOURCE_FORMAT_LABELS[format]}`, text: ratingsCsv(source, entry.data) });
+      onContextChanged();
+      setStatus({ kind: 'live', message: `${source === 'seventeenLands' ? '17Lands' : 'Untapped'} · ${currentSet.displayCode} · ${SOURCE_FORMAT_LABELS[format]} ratings shared as fallback. Event-specific imports still take priority.` });
+      return viewModel();
+    },
+    validateImport(data, code) {
+      if (code !== currentSet.code) throw new Error('The event changed. Check the set before importing.');
+      sourceStore.validateImport(data, code, new Set(Object.keys(scryfallIndex)));
+    },
     activeSetInfo: () => currentSet,
+    ratingsUrl() {
+      const key = { premier: 'PremierDraft', quick: 'QuickDraft', traditional: 'TradDraft',
+        'pick-two': 'PickTwoDraft', sealed: 'Sealed', 'traditional-sealed': 'TradSealed' }[prepFormat];
+      return 'https://www.17lands.com/card_data?expansion=' + currentSet.displayCode + (key ? '&format=' + key : '');
+    },
     setManualRecord(record = {}) {
       const draftId = String(record.draftId || draftState.draftId || '');
       if (!draftId || draftId === SAMPLE_COURSE_ID) return viewModel();

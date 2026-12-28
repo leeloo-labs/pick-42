@@ -12,7 +12,10 @@ function evaluateRecommendationGate({
   const coveredByAny = draftable.filter((card) => card.sourceCoverage >= 1).length;
   const total = draftable.length;
   const bothCoverage = total ? coveredByBoth / total : 0;
-  const anyCoverage = total ? coveredByAny / total : 0;
+  const covered = source => draftable.filter(card => Number.isFinite(card.sourceScores?.[source])).length;
+  const bySource = { seventeenLands: covered('seventeenLands'), untapped: covered('untapped') };
+  const best = Math.max(bySource.seventeenLands, bySource.untapped);
+  const counts = { coveredByBoth, coveredByAny, bySource, total };
 
   if (!total) {
     return { ready: false, kind: 'waiting', message: 'Waiting for a draft pack', coveredByBoth, coveredByAny, total };
@@ -20,43 +23,21 @@ function evaluateRecommendationGate({
   if (demo) {
     return { ready: true, kind: 'demo', message: 'Sample data is active for the sample draft only', coveredByBoth, coveredByAny, total };
   }
+  if (draftable.some(card => /^Arena card \d+$/.test(card.name))) {
+    return { ...counts, ready: false, kind: 'identity', message: 'Some cards need names. Check the Arena card catalog.' };
+  }
   if (bothCoverage >= 0.9) {
-    return { ready: true, kind: 'ready', message: 'Both sources cover the live pack', coveredByBoth, coveredByAny, total };
+    return { ...counts, ready: true, kind: 'ready', message: 'Both sources cover the live pack' };
   }
-  // A nearly complete pack from either import is enough to rank transparently.
-  // Cards without usable data remain visibly unranked.
-  if (anyCoverage >= 0.9) {
-    return {
-      ready: true,
-      kind: 'partial',
-      message: `Partial data · ${coveredByBoth}/${total} cards match both imports; single-source ratings fill the gaps`,
-      coveredByBoth,
-      coveredByAny,
-      total
-    };
+  if (best / total >= 0.9) {
+    return { ...counts, ready: true, kind: 'partial', message: `Partial data · ${best}/${total} covered by one source` };
   }
-  if (!hasSeventeenLands || !hasUntapped) {
-    const missing = [
-      !hasSeventeenLands ? '17Lands' : null,
-      !hasUntapped ? 'Untapped' : null
-    ].filter(Boolean).join(' and ');
-    return {
-      ready: false,
-      kind: 'missing-sources',
-      message: `Recommendations paused · import ${missing} data for ${contextLabel}`,
-      coveredByBoth,
-      coveredByAny,
-      total
-    };
+  if (!coveredByAny && (!hasSeventeenLands || !hasUntapped)) {
+    return { ...counts, ready: false, kind: 'missing-sources', message: `No matching ratings for ${contextLabel}. Add a 17Lands or Untapped CSV.` };
   }
-  return {
-    ready: false,
-    kind: 'low-coverage',
-    message: `Recommendations paused · only ${coveredByAny}/${total} draftable cards have usable imported data`,
-    coveredByBoth,
-    coveredByAny,
-    total
-  };
+  return { ...counts, ready: false, kind: 'low-coverage',
+    message: `One source needs ${Math.ceil(total * 0.9)} of ${total} nonbasic cards. 17Lands covers ${bySource.seventeenLands}, Untapped covers ${bySource.untapped}.` };
+
 }
 
 // The renderer receives measurements even when coverage is insufficient, but
@@ -66,10 +47,14 @@ function presentDraftRecommendations(recommendations, gate) {
   return [...recommendations].sort((left, right) => left.packIndex - right.packIndex).map((card) => ({
     ...card,
     score: null,
+    philosophyDelta: null,
+    adjustments: {},
+    sourceScores: {},
     dataScore: null,
     contextualRank: null,
     rawRank: null,
     eligible: false,
+    highlight: null,
     reasons: [],
     pickOutlook: null,
     metrics: { ...card.metrics, impactFlag: null }

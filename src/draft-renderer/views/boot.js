@@ -6,7 +6,30 @@ byId('show-decision-history').addEventListener('click', () => { byId('decision-h
 byId('history-close').addEventListener('click', () => byId('decision-history-dialog').close());
 byId('history-bookmarks-only').addEventListener('change', renderDecisionHistory);
 
-const openSetPrep = () => { renderSetPrep(); byId('prep-dialog').showModal(); };
+const openSetPrep = () => {
+  renderSetPrep();
+  setText('prep-operation-status', '');
+  byId('ratings-tools').open = model.setPrep.ratingsStatus === 'none';
+  byId('prep-dialog').showModal();
+  document.querySelector('.prep-dialog-body').scrollTop = 0;
+};
+byId('connect-log').addEventListener('click', () => updateFrom(() => window.draftCompanion.chooseLog()));
+byId('copy-log').addEventListener('click', () => copyWithFeedback(byId('log-path').textContent, 'copy-log', 'Copy path'));
+byId('check-set').addEventListener('click', openSetPrep);
+async function openLiveRatings() {
+  const { setCode } = model.draft;
+  const slot = SOURCE_FORMAT_ROWS.find(([id]) => id === model.draftFormat)?.[0];
+  if (setCode && setCode.toLowerCase() !== model.setPrep.setCode) await updateFrom(() => window.draftCompanion.setActiveSet(setCode));
+  if (slot && slot !== model.setPrep.format) await updateFrom(() => window.draftCompanion.setPrepFormat(slot));
+  openSetPrep();
+  byId('ratings-tools').open = true;
+}
+byId('fix-ratings').addEventListener('click', openLiveRatings);
+byId('deck-fix-ratings').addEventListener('click', openLiveRatings);
+byId('finish-demo').addEventListener('click', () => updateFrom(() => window.draftCompanion.advanceDemo(true)));
+byId('exit-demo').addEventListener('click', () => updateFrom(() => window.draftCompanion.exitDemo()));
+byId('data-source').addEventListener('click', () => window.draftCompanion.openLink('publicData'));
+byId('data-license').addEventListener('click', () => window.draftCompanion.openLink('dataLicense'));
 byId('show-prep').addEventListener('click', openSetPrep);
 byId('empty-prep').addEventListener('click', openSetPrep);
 byId('prep-close').addEventListener('click', () => byId('prep-dialog').close());
@@ -36,7 +59,6 @@ byId('retry-local-saves').addEventListener('click', async () => {
   renderLocalSaveStatus();
 });
 
-byId('import-17lands').addEventListener('click', (event) => toggleSourceMenu('seventeenLands', event));
 document.addEventListener('click', (event) => {
   if (sourceMenuOpen && !byId('source-menu').contains(event.target)) {
     sourceMenuOpen = null;
@@ -69,7 +91,6 @@ byId('lane-resume-auto').addEventListener('click', () => {
   laneMenuOpen = false;
   updateFrom(() => window.draftCompanion.setLanePreference('auto'));
 });
-byId('import-untapped').addEventListener('click', (event) => toggleSourceMenu('untapped', event));
 byId('import-archetypes').addEventListener('click', () => openCorpusManager());
 byId('corpus-close').addEventListener('click', () => byId('corpus-dialog').close());
 byId('corpus-open-trophies').addEventListener('click', () => window.draftCompanion.openLink('seventeenLandsTrophies'));
@@ -90,12 +111,13 @@ byId('corpus-save').addEventListener('click', savePastedTrophyDeck);
 byId('corpus-deck-text').addEventListener('keydown', (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') savePastedTrophyDeck();
 });
-byId('corpus-import-file').addEventListener('click', () => updateFrom(() => window.draftCompanion.importArchetypeCorpus()));
+byId('corpus-import-file').addEventListener('click', importCorpusDataFile);
 byId('choose-log').addEventListener('click', (event) => toggleSourceMenu('log', event));
-byId('restart-demo').addEventListener('click', () => updateFrom(() => window.draftCompanion.startDemo()));
+byId('restart-demo').addEventListener('click', () => { activeView = 'draft'; openedDeck = false; selectedName = null; updateFrom(() => window.draftCompanion.startDemo()); });
 byId('empty-demo').addEventListener('click', () => updateFrom(() => window.draftCompanion.startDemo('premier')));
 byId('empty-demo-pick-two').addEventListener('click', () => updateFrom(() => window.draftCompanion.startDemo('pick-two')));
 byId('next-demo').addEventListener('click', () => updateFrom(() => window.draftCompanion.advanceDemo()));
+byId('sealed-open-decks').addEventListener('click', () => { activeView = 'decks'; renderView(); });
 byId('show-draft').addEventListener('click', () => { activeView = 'draft'; renderView(); });
 byId('show-decks').addEventListener('click', () => { activeView = 'decks'; renderView(); });
 byId('show-play').addEventListener('click', () => { activeView = 'play'; renderView(); });
@@ -105,10 +127,17 @@ byId('build-minimize').addEventListener('click', () => window.draftCompanion.min
 byId('deck-side-panel-button').addEventListener('click', () => {
   updateFrom(() => window.draftCompanion.enterBuildMode());
 });
+byId('recipe-mode').addEventListener('change', event => {
+  const build = chosenBuild();
+  if (!build) return;
+  writeRecipe(build, { ...readRecipe(build), mode: event.target.value });
+  renderBuildOverlay();
+});
+byId('recipe-undo-complete').addEventListener('click', undoRecipe);
 byId('build-reset').addEventListener('click', () => {
   const build = chosenBuild();
   if (!build) return;
-  writeRecipe(build, { done: new Set(), skipped: new Set(), history: [] });
+  writeRecipe(build, { mode: currentRecipe(build).mode, done: new Set(), skipped: new Set(), history: [] });
   renderBuildOverlay();
 });
 byId('recipe-copy').addEventListener('click', () => {

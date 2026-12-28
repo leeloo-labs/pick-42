@@ -177,3 +177,21 @@ test('accepts an injected line source in place of a file path', async () => {
   assert.equal(result.decks.length, 2);
   assert.ok(opened >= 3, 'header check plus two extraction passes each open a fresh line stream');
 });
+
+test('Sealed public datasets preserve format and reject a run beyond the loss cap', async () => {
+  const result = await extractTrophyDecksFromGameData(writeTemp('sealed.csv', premierCsv().replaceAll('PremierDraft', 'Sealed')));
+  assert.equal(result.decks.length, 2);
+  assert.ok(result.decks.every((deck) => /sealed/i.test(deck.format)));
+  assert.equal(result.decks.find((deck) => deck.id === '17lands-draft-a').record, '7-2');
+});
+
+test('Traditional Sealed public datasets accept a 4-1 trophy using match results', async () => {
+  const rows = [buildHeader()];
+  for (let match = 1; match <= 5; match += 1) {
+    for (let game = 1; game <= 2; game += 1) rows.push(gameRow({ eventType: 'SealedTraditional', draftId: 'sealed-trad', draftTime: '2026-08-20 10:00:00', matchNumber: match, gameNumber: game, won: match !== 3, deck: DECK_V1 }));
+  }
+  const result = await extractTrophyDecksFromGameData(writeTemp('traditional-sealed.csv', `${rows.join('\n')}\n`));
+  assert.equal(result.decks.length, 1);
+  assert.equal(result.decks[0].record, '4-1');
+  assert.equal(result.decks[0].format, 'traditional-sealed');
+});

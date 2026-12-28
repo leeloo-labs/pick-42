@@ -449,7 +449,7 @@ test('a third Dori falls behind the first Thorin in a committed Dwarf deck', () 
   const ranked = scoreDraftPack({ ...common });
   const duplicate = ranked.find((card) => card.name === dori.name);
   assert.equal(ranked[0].name, thorin.name, 'should take the first Thorin over a third Dori');
-  assert.equal(duplicate.adjustments.duplicate, -15);
+  assert.equal(duplicate.adjustments.duplicate, -22);
   assert.equal(duplicate.duplicate.candidateCopy, 3);
   assert.ok(duplicate.reasons.some((reason) => reason.includes('third legendary copy')));
 });

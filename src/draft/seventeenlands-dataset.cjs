@@ -159,22 +159,25 @@ function finishTrophies(drafts, format) {
   for (const draft of drafts.values()) {
     let wins;
     let losses;
-    if (format === 'traditional') {
+    if (format === 'traditional' || format === 'traditional-sealed') {
       let matchWins = 0;
       let matchLosses = 0;
       for (const match of draft.matches.values()) {
-        if (match.wins > match.losses) matchWins += 1;
+        if (format === 'traditional-sealed') {
+          if (match.wins >= 2) matchWins += 1;
+          else if (match.losses >= 2) matchLosses += 1;
+        } else if (match.wins > match.losses) matchWins += 1;
         else matchLosses += 1;
       }
       wins = matchWins;
       losses = matchLosses;
-      if (wins !== threshold || losses !== 0) continue;
+      if (wins !== threshold || losses > (format === 'traditional-sealed' ? 1 : 0)) continue;
     } else {
       wins = draft.wins;
       losses = draft.losses;
       if (wins < threshold) continue;
       // A Bo1 event ends at three losses, so a qualifying run keeps at most two.
-      if ((format === 'premier' || format === 'quick') && losses > 2) continue;
+      if (['premier', 'quick', 'sealed'].includes(format) && losses > 2) continue;
     }
     trophies.push({ ...draft, recordWins: wins, recordLosses: losses });
   }
@@ -213,7 +216,7 @@ async function extractTrophyDecksFromGameData(source, { limit = DEFAULT_TROPHY_L
           rank: detachedString(header.indexOf.rank !== undefined ? lead[header.indexOf.rank] : ''),
           wins: 0,
           losses: 0,
-          matches: rowFormat === 'traditional' ? new Map() : null,
+          matches: ['traditional', 'traditional-sealed'].includes(rowFormat) ? new Map() : null,
           finalKey: -1
         };
         drafts.set(draft.draftId, draft);
@@ -305,6 +308,8 @@ async function extractTrophyDecksFromGameData(source, { limit = DEFAULT_TROPHY_L
 
 module.exports = {
   DEFAULT_TROPHY_LIMIT,
+  resolveLineSource,
+  splitCsvLine,
   extractTrophyDecksFromGameData,
   isSeventeenLandsGameData,
   readDatasetHeaderLine

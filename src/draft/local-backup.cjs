@@ -5,14 +5,14 @@ const { GameReviewTracker, analyzePostGameReview, reviewEventGroups } = require(
 const { parseArchetypeCorpus, trophyThreshold } = require('./archetype-corpus.cjs');
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const PREFS = ['activeSetCode', 'prepFormat', 'lanePreference', 'poolExclusions', 'selectedBuildId'];
-const formats = ['any', 'premier', 'quick', 'traditional', 'pick-two'];
+const formats = ['any', 'premier', 'quick', 'traditional', 'pick-two', 'sealed', 'traditional-sealed'];
 const portableSettings = (value = {}) => Object.fromEntries(PREFS.filter((key) => key in value).map((key) => [key, value[key]]));
 const csvCell = (value) => '"' + String(value ?? '').replaceAll('"', '""') + '"';
 const pct = (value) => Number.isFinite(value) ? `${value}%` : '';
 function ratingsCsv(source, rows) {
   const headers = source === 'seventeenLands'
     ? ['Name', 'Color', 'Rarity', 'GIH WR', '# GIH', 'GD WR', '# GD', 'GP WR', '# GP', '# GNS', 'GNS WR', 'ALSA', 'ATA', 'IIH', 'OH WR']
-    : ['Card', 'In Hand WR', 'In Hand WR Difference', 'In Opening Hand WR', 'Played WR', 'Included WR', 'Avg Last Offered', 'Total Games'];
+    : ['Card', ...untappedRateHeaders(rows[0]?.sampleSizeAdjusted), 'Avg Last Offered', 'Total Games'];
   return [headers, ...rows.map((row) => {
     const basis = row.winRateBasis || 'GIH';
     return source === 'seventeenLands' ? [row.name, row.color, row.rarity,
@@ -24,10 +24,15 @@ function ratingsCsv(source, rows) {
       : [row.name, pct(row.inHandWinRate), pct(row.inHandWinRateDelta), pct(row.openingHandWinRate), pct(row.playedWinRate), pct(row.includedWinRate), row.avgLastOffered, row.games];
   })].map((row) => row.map(csvCell).join(',')).join('\n');
 }
+function untappedRateHeaders(adjusted) {
+  const headers = ['In Hand WR', adjusted ? 'In Hand WR Δ' : 'In Hand WR Difference', 'In Opening Hand WR', 'Played WR', 'Included WR'];
+  return adjusted ? headers.map((header) => `${header} (adjusted)`) : headers;
+}
 function validateRecipes(recipes = {}) {
   if (!recipes || typeof recipes !== 'object' || Array.isArray(recipes)) throw new Error('Invalid recipe progress');
   for (const [key, value] of Object.entries(recipes)) {
     if (!/^pick42\.recipe\.v2\.[a-z0-9]+\.[a-z0-9-]+$/i.test(key) || !value || typeof value !== 'object'
+      || (value.mode !== undefined && !['pool', 'saved', 'full'].includes(value.mode))
       || !Array.isArray(value.done) || !Array.isArray(value.skipped) || !Array.isArray(value.history)
       || [...value.done, ...value.skipped].some((id) => typeof id !== 'string')
       || value.history.some((entry) => !entry || typeof entry.id !== 'string' || !['done', 'skipped'].includes(entry.status))) throw new Error('Invalid recipe progress');

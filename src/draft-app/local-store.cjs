@@ -45,6 +45,7 @@ function createLocalStore(userDataPath, { onSaveChange = () => {}, writeJson = w
   const settingsPath = () => path.join(userDataPath, 'draft-settings.json');
   const decisionsPath = () => path.join(userDataPath, 'draft-decisions.json');
   const gameReviewsPath = () => path.join(userDataPath, 'game-reviews.json');
+  const synergyPath = set => path.join(userDataPath, set === 'TDM' ? 'synergy-tdm.json' : set === 'WOE' ? 'synergy-woe.json' : 'synergy-trk.json');
 
   const readSettings = () => {
     if (memory.has(settingsPath())) return memory.get(settingsPath());
@@ -57,6 +58,14 @@ function createLocalStore(userDataPath, { onSaveChange = () => {}, writeJson = w
     writeTextResource: (filePath, text, label) => queue.save(filePath, label, () => writeFileAtomic(filePath, text)),
     restoredCorpusPath: () => path.join(userDataPath, 'restored-archetype-corpus.json'),
     decisionsPath,
+    synergyStorage: {
+      read(set) {
+        const file = synergyPath(set);
+        if (memory.has(file)) return memory.get(file);
+        try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; }
+      },
+      write: (value, set) => save(synergyPath(set), 'synergy data', value)
+    },
     readDecisions: () => {
       if (memory.has(decisionsPath())) return memory.get(decisionsPath());
       try { return JSON.parse(fs.readFileSync(decisionsPath(), 'utf8')); } catch { return null; }

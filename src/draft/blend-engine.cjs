@@ -78,6 +78,7 @@ function colorsFromMana(manaCost) {
 function manaValue(manaCost) {
   const symbols = String(manaCost || '').match(/\{([^}]+)\}|\(([^)]+)\)/g) || [];
   return symbols.reduce((total, symbol) => {
+    if (/^[{(][XYZ0][})]$/i.test(symbol)) return total;
     const number = Number(symbol.replace(/[^0-9]/g, ''));
     return total + (Number.isFinite(number) && number > 0 ? number : 1);
   }, 0);
@@ -337,9 +338,12 @@ function inferDraftLane({
     0,
     1
   );
-  const automaticStatus = pool.length >= 9 && top.score >= 5 && confidence >= 0.6
+  // Do not let a handful of shared cards turn an early corpus match into
+  // a lane (and off-lane penalties) before the pool supports both colors.
+  const supported = pool.length >= 6 && secondColorDepth > 0 && confidence >= 0.55;
+  const automaticStatus = supported && pool.length >= 9 && top.score >= 5 && confidence >= 0.6
     ? 'committed'
-    : (pool.length >= 3 && top.score >= 2.25 && confidence >= 0.28 ? 'leaning' : 'open');
+    : (supported && top.score >= 2.25 ? 'leaning' : 'open');
   const automatic = {
     status: automaticStatus,
     label: laneThemeLabel(top.name, top.colors, pool, setCode),
@@ -578,7 +582,8 @@ function createsEquipmentToken(card) {
 }
 
 function explicitSubtypeRequirements(rulesText) {
-  const text = String(rulesText || '');
+  // Role replacement reminder text describes a conflict, not a payoff.
+  const text = String(rulesText || '').replace(/\(If you control another Role on it,[^)]*\)/gi, '');
   const ignored = new Set(['Artifact', 'Card', 'Creature', 'Land', 'Permanent', 'Spell', 'Token']);
   const found = new Map();
   const add = (subtype, kind, detail) => {
@@ -606,6 +611,22 @@ function explicitSubtypeRequirements(rulesText) {
   return [...found.values()];
 }
 
+// A granted group ability can already apply to the creature granting it
+// (e.g. Goddric's Celebration). Do not assume the condition is always met.
+function selfSupportsPayoff(card, requirement) {
+  if (requirement.kind !== 'soft') return false;
+  const text = String(card.rulesText || '');
+  const type = requirement.subtype;
+  if (!text.includes(`${type}s you control`) || text.includes(`another ${type}`) || text.includes(`Other ${type}s`)) return false;
+  const subjects = new Set([card.name, card.name?.split(',')[0], 'this creature']);
+  for (const match of text.matchAll(/\b(is|becomes) an? ([A-Z][A-Za-z'’-]+) with\b/g)) {
+    if (match[2] !== type) continue;
+    const before = text.slice(0, match.index).trimEnd();
+    if ([...subjects].some(subject => subject && before.endsWith(subject))) return true;
+  }
+  return false;
+}
+
 function analyzePoolSynergy(card, pool) {
   const counts = new Map();
   for (const poolCard of pool) {
@@ -621,6 +642,7 @@ function analyzePoolSynergy(card, pool) {
   for (const requirement of requirements) {
     const count = counts.get(requirement.subtype) || 0;
     if (!count) {
+      if (selfSupportsPayoff(card, requirement)) continue;
       const penalty = requirement.kind === 'hard' ? -20 : -7;
       score += penalty;
       hardMissing ||= requirement.kind === 'hard';
@@ -670,17 +692,77 @@ function archetypeSignalDetail(archetype) {
   return archetype?.detail || `${archetype?.archetype || 'Supported lane'} corpus signal`;
 }
 
-function curveScore(card, pool) {
+// Count draw spells that replenish the hand. Cantrips, repeatable activated
+// abilities and incidental draw on a creature still occupy different slots.
+function drawSpell(card) {
+  if (!/\b(?:Instant|Sorcery)\b/i.test(card.typeLine || '') || /\bCreature\b/i.test(card.typeLine || '')) return false;
+  if (/\bdiscard (?:a|one|two|three|your hand)\b/i.test(card.rulesText || '')) return false;
+  return /(?:^|[.\n•—,]\s*|\b(?:then|you|target player) )draw (?:two|three|four|five|six|seven|[2-9]|\d{2,}) cards\b/i.test(card.rulesText || '');
+}
+
+function curveProfile(pool) {
+  const profile = { spells: 0, mana: 0, early: 0, finishers: 0, expensive: 0, draw: 0, creatures: {} };
+  for (const card of pool) {
+    if (/\bLand\b/i.test(card.typeLine || '')) continue;
+    const copies = Math.max(1, Number(card.quantity) || 1);
+    const value = manaValue(card.manaCost);
+    if (drawSpell(card)) profile.draw += copies;
+    if (!value || /[{(]X[})]/i.test(card.manaCost)) continue;
+    profile.mana += value * copies;
+    profile.spells += copies;
+    if (value >= 5) profile.expensive += copies;
+    if (!/\bCreature\b/i.test(card.typeLine || '')) continue;
+    const bucket = Math.min(6, value);
+    profile.creatures[bucket] = (profile.creatures[bucket] || 0) + copies;
+    if (value <= 3) profile.early += copies;
+    if (value >= 5 && !/\bdefender\b/i.test(card.rulesText || '')) profile.finishers += copies;
+  }
+  return profile;
+}
+
+// Shared by pack scoring and deck selection. A late curve gap can move a
+// playable threat ahead of a slightly better cheap card, never rescue a blank.
+function curvePressure(card, profile, dataScore, { timing = 1, playable = true, premium = false } = {}) {
   const value = manaValue(card.manaCost);
-  if (!value) return 55;
+  const empty = { score: 0, detail: null };
+  if (!playable || premium || !value || /\bLand\b/i.test(card.typeLine || '') || /[{(]X[})]/i.test(card.manaCost)) return empty;
+  const { draw, early, finishers, expensive, spells, mana } = profile;
+  const creature = /\bCreature\b/i.test(card.typeLine || '');
+  const reasons = [];
+  let score = 0;
+  if (drawSpell(card) && draw >= 2) {
+    score -= Math.min(10, 4 + (draw - 2) * 3);
+    reasons.push(`${draw} multi-card draw spells already available`);
+  }
+  if (value >= 5 && (expensive >= 4 || (creature && finishers >= 3))) {
+    score -= Math.min(10, Math.max((expensive - 3) * 2, creature ? (finishers - 2) * 2 : 0));
+    reasons.push(`${expensive} spells already cost 5+ mana`);
+  } else if (creature && value >= 5 && value <= 6 && dataScore >= 40 &&
+      !/\bdefender\b/i.test(card.rulesText || '') && early >= 6 && finishers <= 1 && mana <= 3.25 * spells) {
+    score += (finishers ? 4 : 7) * (expensive >= 3 ? 0.5 : 1);
+    reasons.push(`fills the top end · ${early} early creatures · ${finishers} finisher${finishers === 1 ? '' : 's'}`);
+  }
+  return { score: score * timing, detail: reasons.join(' · ') || null };
+}
+
+function curveScore(card, profile) {
+  const value = manaValue(card.manaCost);
+  if (!value || /[{(]X[})]/i.test(card.manaCost)) return 50;
   const isCreature = /\bCreature\b/i.test(String(card.typeLine || ''));
   if (!isCreature) return 50;
   const target = { 1: 2, 2: 5, 3: 5, 4: 4, 5: 3, 6: 2 };
   const bucket = Math.min(6, value);
-  const current = pool.filter((entry) => /\bCreature\b/i.test(String(entry.typeLine || '')) && Math.min(6, manaValue(entry.manaCost)) === bucket).length;
+  const current = profile.creatures[bucket] || 0;
   const need = target[bucket] ?? 2;
   if (current === 0) return 82;
   return clamp(78 - (current / need) * 48, 22, 78);
+}
+
+function creatureCurveReason(card, delta) {
+  const value = manaValue(card.manaCost);
+  if (!value || !/\bCreature\b/i.test(card.typeLine || '')) return null;
+  const cost = value >= 6 ? '6+' : value;
+  return delta > 0 ? `room for a ${cost}-mana creature` : `crowded at ${cost} mana`;
 }
 
 function duplicateAdjustment(card, pool, role = {}) {
@@ -696,7 +778,7 @@ function duplicateAdjustment(card, pool, role = {}) {
   if (!existingCopies) return { score: 0, existingCopies, candidateCopy, detail: null };
 
   if (/\bLegendary\b/i.test(String(card.typeLine || ''))) {
-    const score = existingCopies === 1 ? -3.5 : -15 - (existingCopies - 2) * 8;
+    const score = existingCopies === 1 ? -3.5 : -22 - (existingCopies - 2) * 8;
     return {
       score,
       existingCopies,
@@ -711,6 +793,16 @@ function duplicateAdjustment(card, pool, role = {}) {
 
   if (role.kind === 'premium-removal') {
     return { score: 0, existingCopies, candidateCopy, detail: null };
+  }
+  const value = manaValue(card.manaCost);
+  if (value >= 5 && drawSpell(card)) {
+    const score = candidateCopy === 2 ? -5 : candidateCopy === 3 ? -14 : -25;
+    return { score, existingCopies, candidateCopy, sideboard: candidateCopy >= 4,
+      detail: `copy ${candidateCopy} of a ${value}-mana draw spell · ${existingCopies} already available` };
+  }
+  if (value >= 5 && /\bCreature\b/i.test(card.typeLine || '')) {
+    return { score: -Math.min(18, 2 + 5 * (existingCopies - 1)), existingCopies, candidateCopy,
+      detail: `copy ${candidateCopy} of a ${value}-mana creature` };
   }
   if (existingCopies === 1) {
     return { score: -0.75, existingCopies, candidateCopy, detail: 'second copy slightly reduces deck diversity' };
@@ -753,6 +845,10 @@ function analyzeCardRole(card) {
     return { score: 2, kind: 'conditional-removal', detail: 'reliable interaction' };
   }
   if (Number.isFinite(damage) && damage >= 3) return { score: 1.5, kind: 'damage-removal', detail: 'efficient interaction' };
+  if (damage === 2) return { score: 1, kind: 'damage-removal', detail: '2 damage to a creature' };
+  if (/\bcounter target (?:noncreature |creature )?spell\b/i.test(text)) {
+    return { score: 1, kind: 'counterspell', detail: 'can counter a spell' };
+  }
   return { score: 0, kind: null, detail: null };
 }
 
@@ -938,6 +1034,7 @@ function signed(value) {
 }
 
 function mainPlanFit(card) {
+  if (card.duplicate?.sideboard) return false;
   if (card.poolPlan?.previouslyExcluded && !card.poolPlan.reconsidered) return false;
   const lane = card.draftLane || {};
   if (!['committed', 'locked'].includes(lane.status)) return true;
@@ -947,6 +1044,10 @@ function mainPlanFit(card) {
 
 function pickOutlook(card, fallback) {
   if (!card.eligible || mainPlanFit(card)) return null;
+  if (card.duplicate?.sideboard) {
+    return { kind: 'likely-sideboard', label: 'LIKELY SIDEBOARD', fallback, likelyToPlay: false, source: 'duplicate',
+      detail: `${card.duplicate.existingCopies} copies already in the active pool. Another copy of this draw spell is unlikely to make the deck.` };
+  }
   if (card.poolPlan?.previouslyExcluded) {
     return {
       kind: 'likely-sideboard',
@@ -1021,7 +1122,6 @@ function scoreDraftPack({
   const commitment = clamp((pickIndex - 3) / 12, 0, 1);
   const source17Weight = clamp(PHILOSOPHY.sourceBalance) / 100;
   const powerScale = 0.72 + clamp(PHILOSOPHY.powerPriority) / 100 * 0.28;
-  const archetypeContext = buildArchetypeContext({ pool, corpus: archetypeCorpus, setCode, format });
   const draftLane = lane || inferDraftLane({
     pool,
     seventeenLands,
@@ -1035,6 +1135,10 @@ function scoreDraftPack({
   });
   const inferredColorContext = inferColorContext(pool, packNumber, pickNumber, format);
   const laneIsEstablished = ['committed', 'locked'].includes(draftLane.status) && draftLane.colors?.length === 2;
+  const archetypeContext = buildArchetypeContext({
+    pool, corpus: archetypeCorpus, setCode, format,
+    requiredColors: laneIsEstablished ? draftLane.colors : null
+  });
   const colorContext = laneIsEstablished
     ? {
         ...inferredColorContext,
@@ -1046,6 +1150,9 @@ function scoreDraftPack({
       }
     : inferredColorContext;
 
+  const curvePool = draftLane.status !== 'open' && draftLane.colors?.length === 2
+    ? pool.filter(entry => cardPlayableInLane(entry, draftLane.colors).playable) : pool;
+  const profile = curveProfile(curvePool);
   const scoredCards = cards.map((card, packIndex) => {
     const key = normalizeCardName(card.name);
     const lands = landsByName.get(key) || null;
@@ -1078,7 +1185,7 @@ function scoreDraftPack({
     const synergy = analyzePoolSynergy(card, pool);
     const baseFlexibility = flexibilityScore(card, fit, colorContext);
     const flexibility = synergy.hardMissing ? Math.min(30, baseFlexibility) : baseFlexibility;
-    const curve = curveScore(card, pool);
+    const curve = curveScore(card, profile);
     const urgency = urgencyScore(lands, tapped);
     const role = analyzeCardRole(card);
     const strategyRoles = strategyRoleScores(card, role);
@@ -1090,7 +1197,13 @@ function scoreDraftPack({
     const colorScale = fit.score < 50 ? 0.42 : 0.16;
     const colorDelta = (fit.score - 50) * (PHILOSOPHY.colorDiscipline / 100) * colorContext.confidence * colorScale;
     const openDelta = (flexibility - 50) * (PHILOSOPHY.stayOpen / 100) * (1 - commitment) * 0.13;
-    const curveDelta = (curve - 50) * (PHILOSOPHY.curveDiscipline / 100) * commitment * 0.1;
+    const pressure = curvePressure(card, profile, dataScore, {
+      timing: clamp((pickIndex - 8) / 17, 0, 1), playable: laneFit.playable && !synergy.hardMissing && !poolPlan.previouslyExcluded,
+      premium: role.kind === 'premium-removal'
+    });
+    const baseCurve = (curve - 50) * (PHILOSOPHY.curveDiscipline / 100) * commitment * 0.1;
+    const curveDelta = pressure.score + (pressure.score < 0 ? Math.min(0, baseCurve) : baseCurve);
+    const curveDetail = pressure.score ? pressure.detail : creatureCurveReason(card, curveDelta);
     const signalDelta = (urgency - 50) * (PHILOSOPHY.signalSensitivity / 100) * 0.08;
     const synergyDelta = synergy.score * (PHILOSOPHY.synergyPriority / 100);
     const interactionDelta = role.score * (PHILOSOPHY.interactionPriority / 100);
@@ -1108,8 +1221,19 @@ function scoreDraftPack({
     const philosophyDelta = dataScore === null || isBasicLand ? 0 : calculatedDelta;
     const score = dataScore === null || isBasicLand ? null : clamp(50 + (dataScore - 50) * powerScale + philosophyDelta);
 
-    const reasons = score === null ? [] : [];
-    if (score !== null && poolPlan.previouslyExcluded) reasons.push(`${signed(poolPlanDelta)} pool choice: ${poolPlan.detail}`);
+    // Keep full evidence in its recorded order. Prefer a concrete pool or
+    // card adjustment for the short explanation, without repeating IIH flags.
+    const highlights = [
+      [laneDelta, !laneFit.playable && draftLane.status !== 'open' && laneFit.detail],
+      ...synergy.reasons.map(reason => [reason.score * PHILOSOPHY.synergyPriority / 100, reason.detail]),
+      [interactionDelta, role.detail], [fixingDelta, 'mana fixing'],
+      [curveDelta, curveDetail]
+    ].filter(([value, detail]) => detail && Math.abs(value) >= 0.6);
+    const highlight = highlights.sort(([a], [b]) => Math.abs(b) - Math.abs(a))[0];
+    const reasons = [];
+    const poolReason = score !== null && poolPlan.previouslyExcluded && `${signed(poolPlanDelta)} pool choice: ${poolPlan.detail}`;
+    const duplicateReason = score !== null && Math.abs(duplicateDelta) >= 0.6 && duplicate.detail && `${signed(duplicateDelta)} duplicate: ${duplicate.detail}`;
+    if (poolReason) reasons.push(poolReason);
     if (score !== null && impact.flag) reasons.push(`${impact.flag.detail} · ${rounded(impact.confidence * 100, 0)}% confidence`);
     if (score !== null) reasons.push(...synergy.reasons.map((reason) => `${signed(reason.score * (PHILOSOPHY.synergyPriority / 100))} ${reason.detail}`));
     const combinePartialLandContext = laneFit.classification === 'partial-land'
@@ -1120,21 +1244,19 @@ function scoreDraftPack({
         ? ` · ${archetype.inclusionCount}/${archetype.deckCount} trophy-deck inclusion`
         : '';
       reasons.push(`${signed(laneDelta + archetypeDelta)} context: ${laneFit.detail}${inclusion}`);
-    } else if (score !== null && Math.abs(archetypeDelta) >= 0.6) {
+    } else if (score !== null && (archetype.copies || Math.abs(archetypeDelta) >= 0.6)) {
       reasons.push(`${signed(archetypeDelta)} Contextual: ${archetypeSignalDetail(archetype)}`);
     }
     if (score !== null && !combinePartialLandContext && Math.abs(laneDelta) >= 0.6 && laneFit.detail) {
       reasons.push(`${signed(laneDelta)} lane: ${laneFit.detail}`);
     }
-    if (score !== null && Math.abs(duplicateDelta) >= 0.6 && duplicate.detail) {
-      reasons.push(`${signed(duplicateDelta)} duplicate: ${duplicate.detail}`);
-    }
+    if (duplicateReason) reasons.push(duplicateReason);
     if (lands?.gihWinRate !== null && lands?.gihWinRate !== undefined) reasons.push(`17L ${rounded(lands.gihWinRate)}% ${lands.winRateBasis || 'GIH'}`);
-    if (tapped?.inHandWinRate !== null && tapped?.inHandWinRate !== undefined) reasons.push(`Untapped ${rounded(tapped.inHandWinRate)}% in-hand`);
+    if (Number.isFinite(tapped?.inHandWinRate)) reasons.push(`Untapped ${rounded(tapped.inHandWinRate)}% in-hand${tapped.sampleSizeAdjusted ? ' (adjusted)' : ''}`);
     if (score !== null) {
       if (Math.abs(colorDelta) >= 0.6) reasons.push(`${signed(colorDelta)} ${fit.reason}`);
       if (Math.abs(openDelta) >= 0.6) reasons.push(`${signed(openDelta)} flexibility`);
-      if (Math.abs(curveDelta) >= 0.6) reasons.push(`${signed(curveDelta)} curve`);
+      if (Math.abs(curveDelta) >= 0.6) reasons.push(`${signed(curveDelta)} curve${pressure.score ? ' · ' + curveDetail : ''}`);
       if (Math.abs(interactionDelta) >= 0.6) reasons.push(`${signed(interactionDelta)} ${role.detail}`);
       if (Math.abs(impactDelta) >= 0.6) reasons.push(`${signed(impactDelta)} draw impact`);
       if (Math.abs(aggressionDelta) >= 0.6 && strategyRoles.aggression.detail) reasons.push(`${signed(aggressionDelta)} Contextual: ${strategyRoles.aggression.detail}`);
@@ -1149,6 +1271,7 @@ function scoreDraftPack({
     return {
       ...card,
       packIndex,
+      highlight: poolReason || duplicateReason || (score !== null && highlight ? `${signed(highlight[0])} ${highlight[1]}` : null),
       score: rounded(score),
       dataScore: rounded(dataScore),
       philosophyDelta: rounded(philosophyDelta),
@@ -1204,7 +1327,7 @@ function scoreDraftPack({
         label: draftLane.label,
         colors: draftLane.colors,
         confidence: draftLane.confidence,
-        tier: laneFit.tier,
+        tier: duplicate.sideboard ? Math.max(1, laneFit.tier) : laneFit.tier,
         classification: laneFit.classification,
         splashable: laneFit.splashable,
         bombOverride: laneFit.bombOverride
@@ -1213,6 +1336,7 @@ function scoreDraftPack({
       duplicate: {
         existingCopies: duplicate.existingCopies,
         candidateCopy: duplicate.candidateCopy,
+        sideboard: Boolean(duplicate.sideboard),
         legendary: /\bLegendary\b/i.test(String(card.typeLine || ''))
       },
       poolPlan,
@@ -1273,7 +1397,7 @@ function recommendPickTwoPair({ recommendations, cards, pool = [], firstName = n
       score: second.score,
       manaCost: second.manaCost || null,
       typeLine: second.typeLine || null,
-      reason: second.reasons?.[0] || null,
+      reason: second.highlight || second.reasons?.find(reason => /^(17L |Untapped )/.test(reason)) || null,
       outlook: second.pickOutlook?.label || null
     },
     secondDiffersFromList: Boolean(naiveSecond) && normalizeCardName(naiveSecond.name) !== normalizeCardName(second.name)
@@ -1286,6 +1410,8 @@ module.exports = {
   cardImpactAdjustment,
   colorsFromMana,
   creatureSubtypes,
+  curvePressure,
+  curveProfile,
   draftThemeTags,
   duplicateAdjustment,
   draftProgressIndex,

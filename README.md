@@ -1,12 +1,12 @@
 # Pick 42
 
-Pick 42 is a local-first MTG Arena draft companion from **Leeloo Labs LLC**. It turns Arena's visible draft and game logs into transparent pick recommendations, 40-card limited builds, and conservative post-game analysis.
+Pick 42 is a local-first MTG Arena Draft and Sealed companion from **Leeloo Labs LLC**. It turns Arena's visible draft and game logs into transparent pick recommendations, 40-card limited builds, and conservative post-game analysis.
 
 The current product flow is:
 
 1. **Draft** — compare contextual and in-a-vacuum card rankings.
-2. **Decks** — build and visually reproduce a 40-card Arena deck.
-3. **Play** — review mana variance, IIH draw quality, visible contributions, and repeated signals across games.
+2. **Decks** — build and visually reproduce a 40-card Arena deck from a Draft or Sealed pool.
+3. **Review** — review mana variance, IIH draw quality, visible contributions, and repeated signals across games.
 
 Pick 42 is advisory. It does not connect to private Arena services, reveal hidden cards, automate game input, scrape 17Lands or Untapped, or upload your `Player.log`.
 
@@ -29,7 +29,7 @@ npm run draft
 
 On macOS, `npm run make:launcher` creates a double-clickable **Pick 42.app** in `/Applications` (with the Pick 42 icon) that launches this checkout — drag it to the Dock or ⌥⌘-drag a Desktop alias. It always runs the current code, so `git pull` is the only update step.
 
-Enable Arena logging under **Options → Account → Detailed Logs**, then restart Arena. Pick 42 automatically watches the standard `Player.log` location when it can find it. The **LOG** button shows the connection state and opens a status menu with the watched path, the time of the last log activity, a rescan of the standard location, and a file picker for non-standard installs.
+Enable Arena logging under **Options → Account → Detailed Logs**, then restart Arena. Pick 42 automatically watches the standard `Player.log` location when it can find it. The **Arena connection** control shows the connection state and opens a status menu with the watched path, the time of the last log activity, a rescan of the standard location, and a file picker for non-standard installs.
 
 Standard locations:
 
@@ -39,6 +39,14 @@ Standard locations:
 
 The original live match-overlay prototype remains available with `npm start`, but active development is focused on limited drafting, deck construction, and post-game review.
 
+### Sealed deck building
+
+Open your Sealed or Traditional Sealed event in Arena while Pick 42 follows `Player.log`. Pick 42 reads the event's full card pool automatically and opens **DECKS**. It compares all ten two-color builds, presents up to three choices, and considers a splash when it improves a rated build and meets the modeled mana targets. The existing card board and Recipe Mode provide the 40-card list and quantity instructions.
+
+**POOL** shows every opened card. Marking a card **OUT** removes all its copies from generated builds for that event. Sealed has no pack/pick display or drafting lane controls.
+
+To add personal data in **Settings**, select the set and **Sealed** or **Traditional Sealed** before importing ratings. Each has its own slot; only an explicitly shared fallback import is reused when its exact slot is absent. Builds with insufficient ratings remain visibly limited or unrated. Unresolved Arena card identities pause deck generation. Standard Sealed and Traditional Sealed event records, trophy imports, and portable backups retain their distinct formats.
+
 ### Web shell (experimental)
 
 The same companion also runs in a Chromium browser with no install:
@@ -47,9 +55,9 @@ The same companion also runs in a Chromium browser with no install:
 npm run web
 ```
 
-This builds `dist/web` and serves it at `http://localhost:4242` (`npm run build:web` produces the deployable static files). The renderer is byte-identical to the desktop app's; only the platform layer differs: settings, reviews, imports, and the Scryfall cache persist in browser storage, CSV/corpus imports use the browser file picker, and the Arena log is connected by **dragging `Player.log` onto the window** — Chromium's file picker refuses the folders Arena writes into (`~/Library` on macOS, `AppData` on Windows), but a dropped file hands over a live handle that is then polled for appended bytes. The remembered file resumes on the next visit, silently where the browser kept the permission and otherwise with one click on **LOG ▸ BROWSE**. The LOG menu shows exactly where `Player.log` lives, with a copy-path button for Finder's ⇧⌘G. The drop target also accepts trophy-corpus files — including the desktop app's `manual-archetype-corpus.json` and 17Lands game-data exports (`.csv.gz`), which are processed in the browser via `DecompressionStream`.
+This builds `dist/web` and serves it at `http://localhost:4242` (`npm run build:web` produces the deployable static files). The renderer is byte-identical to the desktop app's; only the platform layer differs: settings, reviews, imports, and the Scryfall cache persist in browser storage, CSV/corpus imports use the browser file picker, and the Arena log is connected by **dragging `Player.log` onto the window** — Chromium's file picker refuses the folders Arena writes into (`~/Library` on macOS, `AppData` on Windows), but a dropped file hands over a live handle that is then polled for appended bytes. The remembered file resumes on the next visit, silently where the browser kept the permission and otherwise with one click on **Reconnect Player.log**. The Arena connection menu shows exactly where `Player.log` lives, with a copy-path button for Finder's ⇧⌘G. The drop target also accepts trophy-corpus files — including the desktop app's `manual-archetype-corpus.json` and 17Lands game-data exports (`.csv.gz`), which are processed in the browser via `DecompressionStream`.
 
-Live drafts need Arena's grpId-to-card mapping, which the browser cannot read from Arena's installation. The desktop app exports it automatically as `arena-card-catalog.json` in its data folder — drag that file onto the web app once (it persists in the browser and a watched log is re-read immediately with real names). Without it, live web drafts show placeholder card ids until Scryfall publishes Arena ids for the active set.
+The web shell includes Arena group IDs for the preloaded sets. If a card has no known ID, drag the desktop app’s `arena-card-catalog.json` into the browser. The imported catalog persists locally. A browser that can only read the log once shows **Snapshot** and requires a fresh drop for updates.
 
 Web-shell limits today: Chromium-only (Firefox and Safari lack the File System Access API) and no always-on-top compact panel. Everything stays local: the only network request either shell makes is the public Scryfall set download.
 
@@ -65,24 +73,15 @@ Web-shell limits today: Chromium-only (Firefox and Safari lack the File System A
 
 ### Source data
 
-Use the title-bar source controls to import:
+Enable **Detailed Logs** in Arena once and restart Arena. Open Pick 42 and enter your event. The desktop app checks the standard log paths automatically, including when Arena opens later. The live event selects its own set and format. **Draft** shows the current pick or pair. Expand a card for its evidence. **Decks** opens when the pool is complete. **Start recipe** gives quantity steps, and **Review → Draft decisions** shows saved advice.
 
-- **17L** — 17Lands card-performance CSV data, including GIH win rate, games in hand, games-not-seen win rate, and IIH when available. When a win-rate cell is blank (young sets suppress low-sample cells), Pick 42 falls back through GD WR and GP WR and shows the basis it used.
-- **UT** — Untapped card-stat CSV data, including in-hand win rate, in-hand win-rate difference, and sample counts when available.
-- **META** — a manually collected local corpus of trophy decks.
-- **LOG** — Arena's `Player.log`.
+Pick 42 includes [ratings for 23 sets and 95 event combinations](docs/PRELOADED_RATINGS.md) derived from [17Lands public game data](https://www.17lands.com/public_datasets) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Open **Settings** to check dates and coverage. Quick Draft requires a personal import. To try the interface without a log, choose **Premier** or **Pick Two** on the welcome screen. **Next Pick** advances and deals in one step. **Skip to decks** completes the sample pool.
 
-Open **PREP** from the main navigation, choose a set and the draft type used in your export, then import ratings or trophy decks from their rows. Reality Fracture (FRA) is included. **CHECK FOR NEW SETS** refreshes the public Scryfall catalog; **Missing a set? Enter its code** also works without an app update. The set list is saved locally, and pasted trophy decks inherit PREP’s selected set and draft type. Log and card-name details are under **Arena connection**. Each set keeps its own profiles, so switching HOB → SOS → HOB restores the original imports. Legacy imports remain preserved and labeled as unassigned; once a source has a named set profile, that profile supplies its format slots.
+**Add ratings** opens the relevant set and event. You can also choose **Settings → Manage personal ratings**. Assign each 17Lands or Untapped CSV to the event used for its export. A personal exact import takes priority, followed by built-in exact ratings, then an explicitly shared fallback. A mismatched exact import blocks substitution. Legacy files retain their unassigned label. Use **More sets** to refresh the public Scryfall catalog or enter a code. Files and settings save locally, with pending saves and retry in the footer.
 
-The **17L** and **UT** buttons open a menu for the selected preparation set: each CSV export is assigned to the draft type it was filtered for (Premier, Quick, Traditional, Pick Two) or to **Shared ratings (fallback)**, previously labeled “All draft types.” Shared ratings are used for any draft type without its own import; this label describes how Pick 42 uses the CSV, not which formats the export contains. Choose the export’s actual draft type when known. Existing all-types imports remain in the same shared fallback slot. Trophy decks retain the format stored in each deck record. The live draft uses its matching ratings import first, then the shared fallback. The button shows which import is feeding the active draft.
+Rankings require one source to cover at least 90% of nonbasic cards in the visible pack. **Partial data** identifies single-source coverage. Full coverage requires both rates on at least 90% of the cards. Otherwise the app keeps pack order and withholds ranks and scores. Missing identities also pause rankings. Blank statistics never count. Each live pack is checked separately.
 
-Live rankings are fully covered when usable rows from both statistical sources match at least 90% of the nonbasic cards in the active pack. When at least 90% is covered by either source but not both, Pick 42 runs with a visible **Partial data** status and leaves cards with no usable rating unranked. Packs below 90% single-source coverage remain paused. Blank values do not count as coverage, and basic lands are never treated as flexible colorless picks. Bundled sample rows are active only in sample mode.
-
-Paused packs stay in their original pack order with source measurements visible and recommendation ranks and scores withheld in both views. Sample mode is independent of import and connection notifications, so preparing live data or encountering a log error does not change the sample's ratings.
-
-**PREP** remains accessible during sample and live drafts. Changes save automatically on this device; **Done** closes the dialog and stays visible while scrolling. If a local save is pending, the footer identifies it and offers **Retry saves**. It checks the same ratings slot the live draft will use: the exact draft type first, then the shared fallback slot. An exact import from another set must be replaced; it cannot borrow the shared fallback slot's readiness. The checklist shows how many matching cards have usable win rates, and labels set verification as pending when the card catalog is unavailable. Import readiness does not guarantee coverage of a future pack; every live pack is checked separately. Trophy evidence and card images are optional. Trophy readiness requires at least four matching trophies in one archetype; using them in advice additionally requires two distinguishing cards in the pool.
-
-Pick 42 does not scrape 17Lands or Untapped and does not depend on undocumented APIs. Current data is imported by the user.
+Card images and trophy decks are optional. Trophy advice needs four matching trophies in one archetype and two distinguishing pool cards. The app uses local files and public Scryfall metadata. It never scrapes 17Lands or Untapped.
 
 ### Contextual and raw rankings
 
@@ -97,7 +96,7 @@ IIH is shrunk toward zero based on sample confidence before it changes a recomme
 
 ### Lane commitment and active pool
 
-Pick 42 can infer that a pool is leaning toward or has committed to an archetype, but the drafting policy is manual. The lane menu offers:
+Pick 42 waits for at least six active cards, support for both colors and 55% lane confidence before showing a lean. Once committed or locked, trophy comparisons use only the matching color pair. You can choose a lane policy from the menu.
 
 1. Lock the inferred lane with no splash.
 2. Lock the lane while remaining open to a light premium splash.
@@ -109,14 +108,62 @@ The active-pool panel is an abbreviated deck list. Marking a card **OUT** keeps 
 
 ### Pick Two drafts
 
-Arena's Pick Two events keep the same 42-card pool — three packs of seven two-card selections. Pick 42 labels them as a distinct format so trophy-corpus matching stays format-true, and the Contextual view adds a pair recommendation: the second selection is re-scored with the first pick already in the pool, so lane pressure, curve, synergy, and duplicate effects apply between the two picks. Because of that, the recommended second card is not always the second-ranked row. The hero card presents the pair as one unit — the top pick with an attached second-selection band showing its own score, mana, and reasoning — and the pack ranking flags both cards with **1st Pick** and **2nd Pick**. After a selection is made, the leftover pack passes on, so the decision area shows an animated waiting state (naming what was just taken) until the next pack arrives. Both samples on the empty draft view deal **three randomly generated packs** from a 43-card sample set with real booster rarity slots (one rare — mythic one time in eight — three uncommons, ten commons; wheeled packs shrink and decay in quality). Each Next pick takes the live recommendation — the pair in Pick Two — and a finished sample registers its 42-card pool so the deck builder produces builds from it. Every run is a different draft.
+Arena's Pick Two events keep the same 42-card pool — three packs of seven two-card selections. Pick 42 labels them as a distinct format so trophy-corpus matching stays format-true, and the Contextual view adds a pair recommendation: the second selection is re-scored with the first pick already in the pool, so lane pressure, curve, synergy, and duplicate effects apply between the two picks. Because of that, the recommended second card is not always the second-ranked row. The hero card presents the pair as one unit — the top pick with an attached second-selection band showing its own score, mana, and reasoning — and the pack ranking flags both cards with **1st Pick** and **2nd Pick**. After a selection is made, the leftover pack passes on, so the decision area names the selections and the next pick or pack. Both samples on the empty draft view deal **three randomly generated packs** from a 43-card sample set with real booster rarity slots (one rare — mythic one time in eight — three uncommons, ten commons; wheeled packs shrink and decay in quality). Each Next pick takes the live recommendation — the pair in Pick Two — and a finished sample registers its 42-card pool so the deck builder produces builds from it. Every run is a different draft.
+
+### Synergy Spotter
+
+Choose **Settings → Synergies, trophy decks and images → Browse synergies** and select **Tarkir: Dragonstorm**, **Wilds of Eldraine** or **Star Trek**. A supported live event opens its own library. Browsing another set shows library entries only. The spotter leaves ratings, coverage gates, pick order and deck construction unchanged.
+
+#### Tarkir: Dragonstorm Premier Draft
+
+Search for **Narset’s Rebuke** to see how its mana pays for Monastery Messenger and how often both spells were first cast on the same turn. Search **Skimming Strike** to find an Omen by name. The library screens all 39,340 pairs across 271 nonbasic [Tarkir: Dragonstorm cards](https://scryfall.com/sets/tdm) and ten Special Guests. Each of the 13 Omens shares a deck slot with its Dragon but has its own spell ID for replay timing. Rules references include the [Tarkir: Dragonstorm release notes](https://magic.wizards.com/en/news/feature/tarkir-dragonstorm-release-notes).
+
+The 17Lands Premier Draft game and replay exports each cover 552,428 games from April 8 through May 14, 2025. These samples overlap. The game table groups games by cards seen and the replay table compares the first cast of each specified spell. Neither shows which targets were chosen. Interactions that depend on a land play, renew activation or harmonize payment can omit cast counts.
+
+**Draft choices** counts offers in both directions. With one card already in the pool, how often did a drafter take the partner when offered? Of 4,255,566 picks, 3,951,589 offered at least two different cards. Each opportunity counts once, including later passes of the same pack. Pick number, colors and alternatives affect the rate. It is descriptive and has no effect on ranks.
+
+The historical evidence is built in. **Import games**, **Import replays** and **Import picks** replace the corresponding TDM Premier sample locally from the matching 17Lands CSV or CSV.gz. To rebuild from the original five downloads, run `node scripts/analyze-tdm.cjs <folder>` with the three public TDM Premier exports and the 17Lands and Untapped card ratings CSVs. The script checks both card lists, then saves aggregate evidence only. Ratings remain separate PREP imports.
+
+#### Wilds of Eldraine Premier Draft
+
+Search for **Burn Together** to see how Twisted Fealty works with the Adventure on Callous Sell-Sword. **Replay timing** distinguishes the Adventure from the creature spell. The library uses Scryfall text for 261 draftable nonbasic [Wilds of Eldraine cards](https://scryfall.com/sets/woe) and 63 [Enchanting Tales](https://scryfall.com/sets/wot). It screens all 52,326 distinct pairs. A published play can be a timing trick, a caution, or a sequence that calls for a third card.
+
+The bundled WOE game and replay files each cover 1,024,028 Premier games from August 31 through October 15, 2023. They describe historical play. Treat them as overlapping samples when preparing for a flashback draft. The game table groups games by cards seen. Replay counts use the first recorded cast of each specified spell by the player in games with both cards in the main deck. A repeated cast contributes no additional games. The importer reads up to 30 turns per player, accounts for who played first, and includes the player's instants and sorceries cast on opposing turns. Casts outside those fields can be missed.
+
+For some interactions, Pick 42 also checks whether a permanent was on the player's side at the end of the turn before the second spell and whether it was absent by the end of the next turn. The snapshots use card IDs, so different copies can look identical. The summaries omit targets, exact costs and order within a turn. For example, a missing Hatching Plans is consistent with bargain but cannot identify the payment. The counts establish neither a specific combo resolution nor a win-rate effect.
+
+**Import replays** under WOE accepts the downloaded 17Lands `replay_data_public.WOE.PremierDraft.csv.gz` directly or as an uncompressed CSV. **Import games** takes the separate `game_data_public` file. Each replaces only that type of evidence locally. The draft pick export is a different file. **17L** handles card ratings and **META** handles trophy decks. No reimport is needed to use the bundled historical counts. The desktop app and the web shell in Chrome or Edge stream files locally and save aggregate counts. To rebuild the bundled reports, run `node scripts/analyze-woe.cjs <game.csv.gz> <replay.csv.gz>` with the downloaded file paths.
+
+#### Star Trek
+
+Open **SYNERGIES** in the status bar to search the Star Trek library, read the cards and see the timing of a play. **Cautions** covers interactions where a rule or timing restriction can spoil a play. For example, Ghost of Illyria can reset The Measure of a Man after chapter II resolves. Waiting until chapter III triggers leaves the return ability on the stack.
+
+During a Star Trek draft, **Pack** shows plays completed by the visible pack and your active pool. Pick Two can use both picks in the same pack. **Pool** shows completed combinations, including in Sealed. In **DECKS**, switch builds to compare the interactions in each main deck and ones that would need one of its cuts. Cards marked **OUT** are excluded. The same live filters apply to Wilds of Eldraine and Tarkir: Dragonstorm.
+
+The library uses Oracle text from Scryfall's [Star Trek](https://scryfall.com/sets/trk) and [Stardates](https://scryfall.com/sets/sds) sets. It screens all 56,280 distinct pairs across 336 nonbasic cards in both directions. The library combines individually reviewed plays, including selected three-card sequences, with specific text patterns. Screening a card does not guarantee a published interaction.
+
+Game, replay and pick counts across these sets are adapted from the [17Lands public datasets](https://www.17lands.com/public_datasets) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Premier, Pick Two and Traditional Draft have separate samples. The combined Premier export also contains Contender games, which the spotter excludes. During a live event, only its exact format supplies game evidence. Other formats and three-card plays use card text alone.
+
+For games with both cards in the main deck, the table reports wins and games by which cards were in the kept opening hand or drawn later. Each game contributes once per pair, regardless of copies. A row needs 50 games to show a rate. These observations can reflect game length, player strength and deck composition. They cannot establish whether a sequence occurred or what caused a win.
+
+**Import games** accepts one downloaded Star Trek game CSV or CSV.gz at a time. A valid file replaces the sample for its format locally. Only aggregate game counts and sample metadata persist. This import is independent of the trophy corpus and ratings. To regenerate bundled samples during development, run `node scripts/analyze-trk-games.cjs <premier.csv.gz> <pick-two.csv.gz> <traditional.csv.gz>` with the downloaded file paths. The script also prints candidate pairs for manual review based on outcomes within similar games. These exploratory scores stay outside the app.
+
+##### Pick Two draft and replay evidence
+
+In **SYNERGIES**, select **Star Trek** and **Pick Two**. The bundled game and replay files each cover 111,815 games from November 10 through December 25, 2026. The new game file replaces the earlier 72,485-game sample. The two files describe overlapping games. The game table measures cards seen, and the replay table compares the first recorded casts. Land plays and interactions that put a card straight onto the battlefield can lack a cast comparison.
+
+For Kobayashi Maru Scenario or Malfunctioning Holodeck with Rules of Acquisition, Pick 42 compares the end of the previous turn to the end of the turn when Rules was first cast. It counts the card disappearing from the player’s side and newly appearing among the opponent’s noncreature permanents. The snapshots identify cards by Arena ID. Copies can look identical, and the snapshots omit chosen modes and targets.
+
+**Pick Two choices** shows how often both cards were taken when offered together. Each pack decision counts once, whichever card was selected first. The two directional counts use the pool before either selection. The 686,096 rows include 588,092 decisions with a choice. Three rows listed two picks of a single available copy and were excluded first. The other 98,001 exclusions were forced selections. Offer rates reflect the other cards available and the stage of the draft. They do not change recommendations.
+
+**Import replays** and **Import picks** accept the corresponding PickTwoDraft files locally. For a full offline rebuild run `node scripts/analyze-trk-pick-two.cjs <game.csv.gz> <replay.csv.gz> <draft.csv.gz>`. The script checks each file’s set and event and preserves the Premier and Traditional reports.
 
 ### Trophy-deck corpus
 
-Open **META** to build the trophy corpus two ways:
+Open **Settings → Synergies, trophy decks and images → Manage trophy decks** to build the trophy corpus two ways:
 
 - **Process a 17Lands public dataset.** Once the set appears in the [17Lands public datasets](https://www.17lands.com/public_datasets), download its game-data file and choose it through **Import Data File**. Pick 42 streams the file offline, derives each event's record from its game rows, keeps the most recent trophy runs with their final builds, and saves a small normalized corpus locally. No scraping, no API calls.
-- **Paste individual trophy decks** copied from 17Lands deck pages, useful before the public dataset exists. The set and format carry over from PREP; paste the list and save. Record, date, rank, archetype, and source URL are under **Optional details**. A blank record saves a user-declared trophy with unknown wins and losses; an entered record is checked against the format’s trophy threshold. Pick 42 validates the main deck, infers primary colors from fixed mana requirements and the mana base, distinguishes splashes from true three-color decks, and stores the result locally.
+- **Paste individual trophy decks** copied from 17Lands deck pages, useful before the public dataset exists. The set and format carry over from Settings; paste the list and save. Record, date, rank, archetype, and source URL are under **Optional details**. A blank record saves a user-declared trophy with unknown wins and losses; an entered record is checked against the format’s trophy threshold. Pick 42 validates the main deck, infers primary colors from fixed mana requirements and the mana base, distinguishes splashes from true three-color decks, and stores the result locally.
 
 Hybrid payment options do not create phantom colors. Corpus examples are filtered to the active set and draft format before they affect a recommendation. See [docs/ARCHETYPE_CORPUS.md](docs/ARCHETYPE_CORPUS.md) for the full workflow and normalized CSV/JSON schema.
 
@@ -144,14 +191,13 @@ The interface uses a pinned local [Lucide](https://lucide.dev) package for navig
 
 ### Recipe Mode
 
-Use **Collapse to Side Panel** from **DECKS** to open the compact Recipe Mode beside Arena. It gives deterministic quantity instructions in this order:
+Open **Start recipe** in **Decks**. The starting point at the top of the panel determines which quantities appear.
 
-1. Remove excluded drafted cards.
-2. Set every selected spell to its target quantity.
-3. Set drafted utility lands.
-4. Set final basic-land quantities.
+- **From saved Arena deck** shows changes from the last complete main deck in the event log. Unsaved edits in Arena are invisible to Pick 42.
+- **From full draft pool** assumes every drafted nonbasic card starts in the main deck. It skips unchanged cards and includes cuts, trims and final basic land counts.
+- **Full checklist** shows all cuts and target quantities. This is the default for Sealed without a saved deck and is available if you started editing elsewhere.
 
-**Copy Search** places the current card name on the clipboard. After matching the large **Set To** quantity in Arena, use **Done + Next**. **Skip** leaves a step for review and **Undo** restores the previous step. Progress is saved locally for the current draft and build.
+**Copy Name** puts the card name on the clipboard. Make the change in Arena, then select **Done + Next**. **Skip** leaves a step for review and **Undo** restores the previous step, including the last one. Progress is saved locally for the current event and build.
 
 Recipe Mode does not inspect card positions or depend on Arena's grid ordering. The earlier positional OCR overlay remains experimental and disabled during normal startup.
 
@@ -162,9 +208,9 @@ Keyboard shortcuts:
 - `Cmd/Ctrl + Shift + Left` — undo the previous instruction
 - `Cmd/Ctrl + Shift + D` — hide or restore Pick 42
 
-## Play
+## Review
 
-Leave `npm run draft` open while playing the drafted deck, then open **PLAY**. Pick 42 only reviews a game when Arena's registered deck size and opening-hand evidence match the current limited deck. An unrelated constructed or limited game is ignored.
+Leave `npm run draft` open while playing the drafted deck, then open **Review**. Pick 42 only reviews a game when Arena's registered deck size and opening-hand evidence match the current limited deck. An unrelated constructed or limited game is ignored.
 
 The report intentionally focuses on evidence that can change a decision:
 
@@ -195,7 +241,7 @@ npm test
 npm run check
 ```
 
-The current suite contains 142 passing tests covering log reconstruction, draft restoration, source normalization and coverage gates, contextual ranking regressions, Pick Two timing, trophy-corpus inference, deck building, Recipe Mode, game matching, game shape, turning points, event history, and series verdicts.
+The test suite covers log reconstruction, draft restoration, source normalization and coverage gates, contextual ranking regressions, Pick Two timing, trophy-corpus inference, deck building, Recipe Mode, game matching, game shape, turning points, event history, and series verdicts.
 
 Important paths:
 
@@ -206,7 +252,7 @@ Important paths:
 - `src/draft/pool-plan.cjs` — persisted active-pool exclusions
 - `src/draft/deck-builder.cjs` — limited builds and mana-base modeling
 - `src/draft/game-review.cjs` — conservative single-game and series analysis
-- `src/draft-renderer/` — Draft, Decks, Play, Recipe Mode, and local Lucide integration
+- `src/draft-renderer/` — Draft, Decks, Review, Recipe Mode, and local Lucide integration
 - `fixtures/` — deterministic sanitized Arena-log fixtures
 - `test/` — Node test suite and recommendation regressions
 
@@ -225,7 +271,7 @@ Arena logs can contain display names, account identifiers, session metadata, mac
 
 ### Recorded decisions
 
-Open **DECISIONS** to compare advice with the selection Arena recorded. The view keeps raw and contextual scores, their adjustments, source measurements, lane policy, OUT choices, and the prior pool. Pick Two decisions preserve the pair recommendation, including the second card's conditional score.
+Open **Review → Draft decisions** to compare advice with the selection Arena recorded. The view keeps raw and contextual scores, their adjustments, source measurements, lane policy, OUT choices, and the prior pool. Pick Two decisions preserve the pair recommendation, including the second card's conditional score.
 
 Advice freezes after its selection is observed. Later imports do not change old comparisons. Historical log scans do not reconstruct advice that Pick 42 did not capture. The latest ten live drafts are retained locally; bookmarks follow that limit. Sample decisions are session-only. A score difference is not a predicted win-rate change.
 
@@ -236,6 +282,6 @@ Advice freezes after its selection is observed. Later imports do not change old 
 
 ### Local backups
 
-Open **PREP → Local backup → EXPORT BACKUP** to save a portable JSON file containing ratings imports, trophy libraries, completed reviews and manual records, recorded decisions, portable preferences, and recipe progress. The browser requests a download; the desktop app opens a save dialog. Raw Arena logs, file paths/permissions, and image caches are excluded.
+Open **Settings → Local backup → EXPORT BACKUP** to save a portable JSON file containing ratings imports, trophy libraries, completed reviews and manual records, recorded decisions, portable preferences, and recipe progress. The browser requests a download; the desktop app opens a save dialog. Raw Arena logs, file paths/permissions, and image caches are excluded.
 
-On either version, use **PREP → Local backup → CHOOSE BACKUP**, inspect the addition counts, then **ADD MISSING DATA**. Existing entries win on conflicts; the normal ten-draft decision and event-aware review retention limits still apply. Backups are limited to 50 MB. If the app reports unsaved data, use **RETRY SAVES** before closing. Reconnect Arena's log separately on a new device.
+On either version, use **Settings → Local backup → CHOOSE BACKUP**, inspect the addition counts, then **ADD MISSING DATA**. Existing entries win on conflicts; the normal ten-draft decision and event-aware review retention limits still apply. Backups are limited to 50 MB. If the app reports unsaved data, use **RETRY SAVES** before closing. Reconnect Arena's log separately on a new device.

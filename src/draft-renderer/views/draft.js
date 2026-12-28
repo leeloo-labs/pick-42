@@ -2,18 +2,39 @@
 
 // Draft view: current decision, lane, hero, ranking, and pool.
 
+function draftComplete() {
+  return !model.draft.isSealed && !model.draft.pack.length && (model.demo?.done || model.draft.pool.length >= 42);
+}
+
+function recentPicks() {
+  if (model.draft.isSealed || draftComplete()) return [];
+  const count = model.draftFormat === 'pick-two' ? 2 : 1;
+  return model.draft.pool.slice(-count).map(card => card.name).filter(Boolean);
+}
+
 function renderDecision() {
-  setText('set-name', model.draft.setCode || 'DRAFT');
+  const sealed = Boolean(model.draft.isSealed);
+  const complete = draftComplete();
+  const waiting = model.draft.waitingForPack && !complete;
+  byId('decision-eyebrow').parentElement.hidden = !(waiting || complete);
+  byId('draft-round').hidden = sealed || complete;
+  byId('completed-round').hidden = !complete;
+  byId('sealed-pool-label').hidden = !sealed;
+  setText('decision-eyebrow', sealed ? 'SEALED POOL' : complete ? 'LAST DRAFT' : waiting ? 'LAST PICK' : 'CURRENT DECISION');
+  setText('pool-origin-label', sealed ? 'opened' : 'drafted');
+  const set = model.setPrep.availableSets.find(entry => entry.displayCode === model.draft.setCode);
+  setText('set-name', set?.name || model.draft.setCode || 'Draft');
   setText('pack-number', model.draft.packNumber || '—');
   setText('pick-number', model.draft.pickNumber || '—');
-  setText('format-pill', String(model.draft.format || 'DRAFT').toUpperCase());
+  const format = SOURCE_FORMAT_ROWS.find(([key]) => key === model.draftFormat && key !== 'any');
+  setText('format-pill', (format?.[1] || model.draft.format || 'Draft').toUpperCase());
 }
 
 function renderLane() {
   const lane = model.draftLane || {};
   const card = byId('lane-card');
   const inferredStatus = lane.automatic?.status || lane.status;
-  const visible = lane.manual || ['leaning', 'committed'].includes(inferredStatus);
+  const visible = !model.draft.isSealed && !draftComplete() && (lane.manual || ['leaning', 'committed'].includes(inferredStatus));
   card.hidden = !visible;
   if (!visible) {
     laneMenuOpen = false;
@@ -41,7 +62,9 @@ function renderLane() {
   setText('lane-status', statusLabel);
   setText('lane-label', stayingOpen ? 'Signals unlocked' : lane.label);
   setText('lane-detail', detail);
+  byId('lane-confidence').hidden = Boolean(lane.manual);
   setText('lane-confidence', `${lane.confidence ?? 0}%`);
+  byId('lane-confidence').title = 'Lane confidence from the pool and stage of the draft';
   setIcon(byId('lane-glyph'), lane.status === 'locked' ? 'lock-keyhole' : lane.status === 'committed' ? 'scan-search' : 'unlock');
   setText('lane-lock-name', `Lock in ${lane.label} — no splash`);
   setText('lane-splash-name', `Lock in ${lane.label} — light splash`);
@@ -60,7 +83,7 @@ function activeRecommendations() {
     return [...model.recommendations].sort((left, right) => left.packIndex - right.packIndex);
   }
   if (rankingMode === 'raw') {
-    return [...model.recommendations].sort((left, right) => left.rawRank - right.rawRank);
+    return [...model.recommendations].sort((left, right) => (left.rawRank ?? Infinity) - (right.rawRank ?? Infinity));
   }
   return model.recommendations;
 }
@@ -68,8 +91,7 @@ function activeRecommendations() {
 function chosenCard() {
   if (!model.recommendationGate.ready) return null;
   const cards = activeRecommendations();
-  return cards.find((card) => card.name === selectedName && card.eligible)
-    || cards.find((card) => card.eligible)
+  return cards.find((card) => card.eligible)
     || null;
 }
 
@@ -80,7 +102,8 @@ function rawReasons(card) {
     reasons.push(`17L ${percent(card.metrics.seventeenLands.gihWinRate)} ${card.metrics.seventeenLands.winRateBasis || 'GIH'}`);
   }
   if (card.metrics.untapped?.inHandWinRate !== null && card.metrics.untapped?.inHandWinRate !== undefined) {
-    reasons.push(`Untapped ${percent(card.metrics.untapped.inHandWinRate)} in-hand`);
+    const { inHandWinRate, sampleSizeAdjusted } = card.metrics.untapped;
+    reasons.push(`Untapped ${percent(inHandWinRate)} in-hand${sampleSizeAdjusted ? ' (adjusted)' : ''}`);
   }
   reasons.push(`${card.metrics.confidence || 0}% sample confidence`);
   if (card.contextualRank !== card.rawRank) reasons.push(`Context moves this to #${card.contextualRank}`);
@@ -88,6 +111,7 @@ function rawReasons(card) {
 }
 
 function renderRankingLens() {
+  byId('ranking-lens').hidden = Boolean(model.draft.isSealed);
   const raw = rankingMode === 'raw';
   setText('ranking-lens-title', raw ? 'Raw, in-a-vacuum ranking' : 'Contextual recommendation');
   setText('ranking-lens-detail', raw
@@ -97,6 +121,25 @@ function renderRankingLens() {
     byId(id).classList.toggle('active', active);
     byId(id).setAttribute('aria-pressed', String(active));
   }
+}
+
+// Prefer a concrete adjustment over repeating a trophy statistic or IIH flag.
+function leadReason(card) {
+  if (!card.eligible) return card.reasons[0] || card.typeLine;
+  if (rankingMode === 'raw') return rawReasons(card)[0];
+  if (card.pickOutlook?.fallback) return card.pickOutlook.detail;
+  if (card.highlight) return card.highlight.replace(/^([+-][\d.]+) (?:duplicate: )?/, '$1 · ');
+  if (card.contextualRank === 1 && card.rawRank > 1) {
+    const rawLeader = model.recommendations.find(entry => entry.rawRank === 1);
+    if (rawLeader?.duplicate?.sideboard) {
+      return `${rawLeader.duplicate.existingCopies} copies of ${rawLeader.name} already in the active pool`;
+    }
+  }
+  const lands = card.metrics.seventeenLands;
+  if (card.rawRank === 1 && card.contextualRank === 1 && lands?.gamesInHand && !card.metrics.untapped) {
+    return `${lands.gamesInHand.toLocaleString()} observations · ${lands.winRateBasis || 'GIH'}`;
+  }
+  return card.reasons.find(reason => /^(17L |Untapped )/.test(reason)) || card.typeLine;
 }
 
 function renderHero() {
@@ -129,6 +172,7 @@ function renderHero() {
   setText('hero-17', percent(card.metrics.seventeenLands?.gihWinRate));
   setText('hero-17-basis', `${card.metrics.seventeenLands?.winRateBasis || 'GIH'} WR`);
   setText('hero-ut', percent(card.metrics.untapped?.inHandWinRate));
+  setText('hero-ut-basis', card.metrics.untapped?.sampleSizeAdjusted ? 'ADJ. IN-HAND WR' : 'IN-HAND WR');
   if (rankingMode === 'raw') {
     setText('hero-adjust-label', 'CONTEXT RANK · SCORE');
     setText('hero-delta', `#${card.contextualRank} · ${card.score.toFixed(1)}`);
@@ -143,26 +187,19 @@ function renderHero() {
 
   const reasons = byId('hero-reasons');
   reasons.replaceChildren();
-  const activeReasons = rankingMode === 'raw' ? rawReasons(card) : card.reasons;
-  if (rankingMode === 'contextual' && card.pickOutlook) reasons.append(element('span', 'reason-chip outlook-reason', card.pickOutlook.detail));
-  for (const reason of activeReasons.slice(0, 4)) reasons.append(element('span', 'reason-chip', reason));
+  const lead = rankingMode === 'raw' ? `${card.metrics.confidence || 0}% sample confidence` : leadReason(card);
+  if (lead) reasons.append(element('span', card.pickOutlook?.fallback && rankingMode === 'contextual' ? 'reason-chip outlook-reason' : 'reason-chip', lead));
+  const hasLands = Number.isFinite(card.metrics.seventeenLands?.gihWinRate);
+  const hasUntapped = Number.isFinite(card.metrics.untapped?.inHandWinRate);
+  byId('hero-card').classList.toggle('single-source', !hasUntapped || !hasLands);
+  byId('hero-17').parentElement.hidden = !hasLands;
+  byId('hero-ut').parentElement.hidden = !hasUntapped;
 
   const pairNode = byId('hero-pair');
-  let bandPair = null;
-  let inspecting = false;
-  if (rankingMode === 'contextual' && model.pickPair) {
-    if (card.name === model.pickPair.first.name) {
-      bandPair = model.pickPair;
-    } else {
-      // Inspecting a different card: show the best companion for THAT card instead
-      // of the stale recommended pair (which could even duplicate the inspected card).
-      bandPair = ensureInspectedPair(card.name);
-      inspecting = true;
-    }
-  }
+  const bandPair = pairActive ? model.pickPair : null;
   if (bandPair) {
     pairNode.hidden = false;
-    setText('hero-pair-eyebrow', inspecting ? 'PICK TWO · BEST COMPANION FOR THIS PICK' : 'PICK TWO · TAKE BOTH');
+    setText('hero-pair-eyebrow', 'PICK TWO · SECOND PICK');
     setText('hero-pair-score', bandPair.second.score.toFixed(1));
     setText('hero-pair-name', bandPair.second.name);
     const pairMana = byId('hero-pair-mana');
@@ -172,27 +209,33 @@ function renderHero() {
     const note = bandPair.second.reason
       ? bandPair.second.reason
       : (bandPair.second.outlook || '');
-    setText('hero-pair-note', `${bandPair.second.typeLine ? `${bandPair.second.typeLine} · ` : ''}${!inspecting && bandPair.secondDiffersFromList ? 'Rises above the list order once the first pick joins your pool' : (note || 'Scored with the first pick already in your pool')}`);
+    setText('hero-pair-note', `${bandPair.second.typeLine ? `${bandPair.second.typeLine} · ` : ''}${bandPair.secondDiffersFromList ? 'Rises above the list order once the first pick joins your pool' : (note || 'Scored with the first pick already in your pool')}`);
     hydrateIcons(pairNode);
   } else {
     pairNode.hidden = true;
   }
 }
 
-let inspectedPair = null;
-let inspectedPairKey = null;
-
-function ensureInspectedPair(cardName) {
-  const key = `${model.draft.draftId}:${model.draft.packNumber}:${model.draft.pickNumber}:${cardName}`;
-  if (inspectedPairKey === key) return inspectedPair;
-  inspectedPairKey = key;
-  inspectedPair = null;
-  window.draftCompanion.pickPairFor(cardName).then((pair) => {
-    if (inspectedPairKey !== key) return;
-    inspectedPair = pair;
-    renderHero();
-  }).catch(() => { /* Leave the band hidden if the pack changed mid-request. */ });
-  return null;
+function showCardDetails(card, row) {
+  const details = element('div', 'rank-details');
+  const metrics = card.metrics;
+  const lands = metrics.seventeenLands;
+  const tapped = metrics.untapped;
+  const lines = [];
+  if (lands?.gihWinRate != null) lines.push(`17Lands · ${percent(lands.gihWinRate)} ${lands.winRateBasis || 'GIH'} WR${lands.gamesInHand ? ' · ' + lands.gamesInHand.toLocaleString() + ' observations' : ''}`);
+  if (tapped?.inHandWinRate != null) lines.push(`Untapped · ${percent(tapped.inHandWinRate)} in hand${tapped.sampleSizeAdjusted ? ' · adjusted' : ''}`);
+  if (card.pickOutlook?.detail) lines.push(card.pickOutlook.detail);
+  if (card.eligible) lines.push(...(rankingMode === 'raw' ? rawReasons(card) : card.reasons).filter(reason => !/^(17L |Untapped )/.test(reason)));
+  if (!lines.length) lines.push('No usable rating for this card.');
+  for (const line of lines) details.append(element('p', '', line));
+  row.append(details);
+  if (model.pickPair && rankingMode === 'contextual' && card.eligible && card.name !== model.pickPair.first.name) {
+    window.draftCompanion.pickPairFor(card.name).then(pair => {
+      if (!details.isConnected || !pair) return;
+      details.append(element('strong', '', `With ${card.name} first · ${pair.second.name} second`));
+      if (document.activeElement === row) row.scrollIntoView({ block: 'nearest' });
+    }).catch(() => {});
+  }
 }
 
 function sourceStat(label, value, className) {
@@ -220,20 +263,30 @@ function renderSetPrep() {
   byId('prep-refresh-sets').disabled = prep.catalogStatus?.kind === 'loading';
   setText('prep-catalog-status', prep.catalogStatus?.message || 'Choose a set, or check for new releases.');
   const formatLabel = SOURCE_FORMAT_ROWS.find(([id]) => id === prep.format)?.[1] || prep.format;
+  const included = prep.builtIns.find(set => set.code === prep.setCode)?.formats || [];
+  const formats = SOURCE_FORMAT_ROWS.filter(([id]) => included.includes(id)).map(([, name]) => name.replace(' Draft', ''));
   setText('prep-format-help', prep.format === 'any'
-    ? 'These ratings are used for any draft type without its own import. Choose the draft type used in your export when known.'
-    : `Pick 42 uses ${formatLabel} ratings first, then shared fallback ratings if this draft type has no import.`);
-  setText('prep-import-target', `Ratings imports go to ${prep.displayCode} · ${formatLabel}. Trophy decks keep their recorded draft types.`);
-  setText('prep-ratings-status', prep.ratingsStatus === 'full' ? 'BOTH SOURCES' : prep.ratingsStatus === 'partial' ? 'PARTIAL DATA' : 'RATINGS NEEDED');
-  setText('prep-summary', prep.rankingsReady
-    ? `Both ratings imports match ${prep.displayCode}. Each live pack is checked for coverage.`
-    : prep.ratingsStatus === 'partial'
-      ? `One ratings import matches ${prep.displayCode}. Live rankings need at least 90% usable pack coverage.`
-      : `Import a ratings CSV for ${prep.displayCode}. Live rankings need at least 90% usable pack coverage from one source.`);
-  const log = prep.log?.path ? `Following ${prep.log.path}` : 'Choose Player.log to follow a live draft.';
-  const names = prep.cardNames?.total ? ` · ${prep.cardNames.resolved}/${prep.cardNames.total} drafted card names resolved` : '';
+    ? 'Shared ratings apply only when the event has no exact ratings.'
+    : formats.length ? 'Included for this set · ' + formats.join(', ') : 'Select the event type used for your export.');
+  setText('prep-import-target', `Import into ${prep.displayCode} · ${formatLabel}. A personal CSV takes priority in its slot.`);
+  const ready = prep.items.slice(0, 2).filter(item => item.ready);
+  const bundled = ready.find(item => item.slots.some(slot => slot.format === item.activeFormat && slot.bundled));
+  const missing = !ready.length;
+  const limited = ready.length === 1 && ready[0].slots.some(slot => slot.format === ready[0].activeFormat && slot.usableCount < slot.matchedCount * 0.9);
+  setText('prep-ratings-status', missing ? 'RATINGS NEEDED' : limited ? 'LIMITED DATA' : ready.length === 2 ? 'BOTH SOURCES' : 'ONE SOURCE');
+  setText('prep-summary', missing ? `No matching ratings for ${prep.displayCode} · ${formatLabel}. Add a CSV from either source.`
+    : ready.map(item => item.detail).join(' · ') + (limited ? '. A larger sample may cover more cards.' : bundled ? '. No import needed.' : '') +
+      (prep.format.includes('sealed') ? ' Build coverage is checked against your pool.' : ' Each live pack is checked separately.'));
+  const tools = byId('ratings-tools');
+  const target = [prep.setCode, prep.format, missing].join('/');
+  if (tools.dataset.target !== target) { tools.open = missing; tools.dataset.target = target; }
+  tools.querySelector('summary').textContent = missing ? 'Add ratings' : 'Manage personal ratings';
+  const log = prep.log?.snapshot ? 'One-time snapshot loaded' : prep.log?.path ? `Following ${prep.log.path}` : 'Choose Player.log to follow a Draft or Sealed event.';
+  const names = prep.cardNames?.total ? ` · ${prep.cardNames.resolved}/${prep.cardNames.total} pool card names resolved` : '';
   setText('prep-log-detail', `${log}${names}`);
   const rows = byId('prep-items');
+  const optional = byId('optional-items');
+  optional.replaceChildren();
   rows.replaceChildren();
   for (const item of prep.items || []) {
     const row = element('div', `set-prep-item ${item.ready ? 'ready' : ''}`);
@@ -243,9 +296,10 @@ function renderSetPrep() {
     const label = item.id === 'corpus' ? 'Trophy decks · optional' : item.label;
     copy.append(element('b', '', label), element('small', '', item.detail));
     row.append(mark, copy, setPrepAction(item, prep));
-    rows.append(row);
+    (['corpus', 'images'].includes(item.id) ? optional : rows).append(row);
   }
   hydrateIcons(rows);
+  hydrateIcons(optional);
 }
 
 async function runPrepAction(action) {
@@ -270,6 +324,14 @@ function setPrepAction(item, prep) {
   };
   if (['seventeenLands', 'untapped'].includes(item.id)) {
     button('IMPORT CSV', () => runPrepAction(() => window.draftCompanion.importSource(item.id, prep.format)));
+    const imports = prep.imports?.[item.id] || {};
+    if (!imports.any) {
+      for (const [format, label] of SOURCE_FORMAT_ROWS) {
+        if (format === 'any' || !imports[format]?.count || imports[format].legacy) continue;
+        const share = button(`SHARE ${label.toUpperCase()} RATINGS`, () => runPrepAction(() => window.draftCompanion.shareSourceRatings(item.id, format, prep.setCode)), true);
+        share.title = `Save a shared copy of ${label} ratings for ${prep.displayCode}. Used only when an event type has no import of its own.`;
+      }
+    }
     if (item.id === 'seventeenLands' || prep.untappedAvailable) {
       button('GET DATA ↗', () => window.draftCompanion.openLink(item.id === 'seventeenLands' ? 'seventeenLandsCardData' : 'untappedCardData'), true);
     }
@@ -289,27 +351,44 @@ function renderRanking() {
   const list = byId('ranking-list');
   list.replaceChildren();
   const hasCards = model.recommendations.length > 0;
+  const onlyCard = model.recommendations.length === 1;
   const ready = model.recommendationGate.ready;
-  byId('hero-card').hidden = !hasCards || !ready;
+  byId('hero-card').hidden = !hasCards || !ready || onlyCard;
+  list.parentElement.style.scrollPaddingTop = (byId('hero-card').offsetHeight + 14) + 'px';
   byId('coverage-gate').hidden = !hasCards || ready;
   setText('coverage-gate-message', model.recommendationGate.message);
   setText('coverage-gate-count', `${model.recommendationGate.coveredByAny} / ${model.recommendationGate.total} rated`);
-  setText('list-title', ready ? 'PACK RANKING' : 'PACK CONTENTS');
+  setText('list-title', onlyCard ? 'LAST CARD' : ready ? 'PACK RANKING' : 'PACK CONTENTS');
   setText('list-context', ready
     ? (rankingMode === 'raw' ? 'IN A VACUUM' : 'LANE + ACTIVE POOL')
     : 'UNRANKED · MISSING DATA');
-  const waiting = Boolean(model.draft.waitingForPack) && !hasCards;
+  const sealed = Boolean(model.draft.isSealed);
+  setText('empty-pack-title', sealed ? 'Sealed pool' : 'Waiting for the next pack');
+  if (sealed) setText('empty-pack-detail', model.draft.pool.length ? `${model.draft.pool.length} cards received. Mark cards OUT to exclude them from builds.` : 'Open your Sealed event in Arena to load its pool.');
+  const complete = draftComplete();
+  if (complete) {
+    setText('empty-pack-title', 'Draft complete');
+    setText('empty-pack-detail', `${model.draft.pool.length} cards drafted. ${model.arenaLog?.snapshot || model.demo ? 'Compare builds in Decks.' : 'The next draft opens automatically.'}`);
+  } else if (!sealed) {
+    setText('empty-pack-detail', 'Following Arena. Your next pack will appear here.');
+  }
+  byId('ranking-lens').hidden = !hasCards || !ready || onlyCard;
+  byId('fix-ratings').hidden = model.recommendationGate.kind === 'identity';
+  byId('empty-prep').hidden = sealed || complete;
+  setText('sealed-open-decks', sealed ? 'View Sealed builds' : 'View decks');
+  byId('sealed-open-decks').hidden = !sealed && !complete;
+  const waiting = Boolean(model.draft.waitingForPack) && !hasCards && !complete;
   byId('empty-pack').hidden = hasCards || waiting;
   renderSetPrep();
   const waitingPanel = byId('waiting-pack');
   waitingPanel.hidden = !waiting;
   if (waiting) {
-    const pool = model.draft.pool || [];
-    const pickCount = /pick two/i.test(String(model.draft.format || '')) ? 2 : 1;
-    const taken = pool.slice(-pickCount).map((entry) => entry.name).filter(Boolean);
-    setText('waiting-pack-detail', taken.length
-      ? `You took ${taken.join(' + ')}. The next pack is on its way…`
-      : 'The next pack is on its way…');
+    const taken = recentPicks();
+    const { packNumber, pickNumber } = model.draft;
+    const lastPick = model.draftFormat === 'pick-two' ? 7 : 14;
+    setText('waiting-pack-title', taken.length ? `${taken.join(' + ')} added` : 'Pick recorded');
+    setText('waiting-pack-detail', pickNumber < lastPick ? `Waiting for pick ${pickNumber + 1}`
+      : packNumber < 3 ? `Waiting for pack ${packNumber + 1}` : 'Waiting for the draft pool');
   }
   document.querySelector('.list-heading').hidden = !hasCards;
 
@@ -327,14 +406,17 @@ function renderRanking() {
     const copy = element('div', 'rank-card');
     const title = element('div', 'rank-card-title');
     title.append(element('strong', '', card.name));
-    if (card.metrics.impactFlag) {
+    if (rankingMode === 'contextual' && model.synergies?.byCard[card.name]?.length) {
+      title.append(synergyBadge(card.name, model.synergies.byCard[card.name]));
+    }
+    if (card.metrics.impactFlag && (onlyCard || card !== chosenCard())) {
       const flag = element('span', 'impact-flag');
       configureImpactFlag(flag, card, true);
       title.append(flag);
     }
-    if (rankingMode === 'contextual' && card.pickOutlook?.fallback) {
+    if (rankingMode === 'contextual' && (card.pickOutlook?.fallback || card.duplicate?.sideboard) && ready) {
       const flag = element('span', 'outlook-flag');
-      configureOutlookFlag(flag, card, true);
+      configureOutlookFlag(flag, card);
       title.append(flag);
     }
     if (rankingMode === 'contextual' && model.pickPair && card.name === model.pickPair.first.name) {
@@ -345,18 +427,19 @@ function renderRanking() {
       flag.title = `Best second selection once ${model.pickPair.first.name} joins your pool`;
       title.append(flag);
     }
-    const detail = !ready ? card.typeLine : (rankingMode === 'raw' ? rawReasons(card)[0] : card.reasons[0]);
+    const detail = !ready ? card.typeLine : leadReason(card);
     const detailNode = element('span', 'rank-card-detail');
     const detailPips = manaPipsElement(card.manaCost);
     if (detailPips) detailNode.append(detailPips);
     detailNode.append(document.createTextNode(detail || card.typeLine || 'No source row'));
+    detailNode.title = detail || '';
     copy.append(title, detailNode);
     row.append(copy);
     const sources = element('div', 'rank-sources');
-    sources.append(
-      sourceStat('17L', card.metrics.seventeenLands?.gihWinRate, 'lands'),
-      sourceStat('UT', card.metrics.untapped?.inHandWinRate, 'ut')
-    );
+    const lands = card.metrics.seventeenLands;
+    const untapped = card.metrics.untapped;
+    if (Number.isFinite(lands?.gihWinRate)) sources.append(sourceStat(lands.winRateBasis || 'GIH', lands.gihWinRate, 'lands'));
+    if (Number.isFinite(untapped?.inHandWinRate)) sources.append(sourceStat('UT', untapped.inHandWinRate, 'ut'));
     row.append(sources);
     const scores = element('div', `rank-dual-scores ${card.eligible ? '' : 'unranked-score'}`);
     const contextScore = element('span', `rank-lens-score contextual ${rankingMode === 'contextual' ? 'active' : ''}`);
@@ -365,9 +448,18 @@ function renderRanking() {
     rawScore.append(element('small', '', ready && card.dataScore !== null ? `RAW #${card.rawRank}` : 'RAW'), element('strong', '', !ready || card.dataScore === null ? '—' : card.dataScore.toFixed(1)));
     scores.append(contextScore, rawScore);
     row.append(scores);
-    const select = () => { selectedName = card.name; renderHero(); renderRanking(); };
+    const expanded = selectedName === card.name;
+    row.setAttribute('aria-expanded', String(expanded));
+    if (expanded) showCardDetails(card, row);
+    const select = () => {
+      selectedName = expanded ? null : card.name;
+      renderRanking();
+      const current = list.children[index];
+      current?.focus({ preventScroll: true });
+      if (!expanded) current?.scrollIntoView({ block: 'nearest' });
+    };
     row.addEventListener('click', select);
-    row.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') select(); });
+    row.addEventListener('keydown', (event) => { if (event.target !== row) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(); } });
     list.append(row);
   });
 }
@@ -417,6 +509,10 @@ function renderPool() {
   setText('pool-total', summary.total);
   setText('pool-drafted-total', summary.draftedTotal);
   setText('creature-total', summary.creatures);
+  setText('creature-label', summary.creatures === 1 ? 'creature' : 'creatures');
+  const latest = recentPicks();
+  byId('pool-latest').hidden = !latest.length;
+  setText('pool-latest', 'Last pick · ' + latest.join(' + '));
   setText('pool-excluded-total', summary.excludedTotal);
 
   const pips = byId('color-pips');
@@ -428,7 +524,7 @@ function renderPool() {
   const curve = byId('curve-chart');
   curve.replaceChildren();
   const max = Math.max(1, ...Object.values(summary.curve));
-  for (const bucket of ['1', '2', '3', '4', '5+']) {
+  for (const bucket of Object.keys(summary.curve)) {
     const column = element('div', 'curve-column');
     const bar = element('span', 'curve-bar');
     bar.style.height = `${Math.max(2, (summary.curve[bucket] / max) * 27)}px`;
@@ -438,7 +534,7 @@ function renderPool() {
 
   const pool = byId('pool-list');
   pool.replaceChildren();
-  if (!model.draft.pool.length) pool.append(element('span', 'pool-empty', 'Your picks will collect here.'));
+  if (!model.draft.pool.length) pool.append(element('span', 'pool-empty', model.draft.isSealed ? 'Your opened pool will appear here.' : 'Your picks will collect here.'));
   const excludedNames = new Set(model.poolPlan?.excludedNames || []);
   for (const card of groupedPoolCards()) {
     const excluded = excludedNames.has(card.key);
@@ -455,11 +551,12 @@ function renderPool() {
     const toggle = element('button', `pool-card-toggle ${excluded ? 'restore' : ''}`);
     toggle.type = 'button';
     toggle.title = excluded ? 'Return this card to the active pool' : 'Exclude this card from recommendations and deck builds';
+    toggle.setAttribute('aria-label', (excluded ? 'Restore ' : 'Exclude ') + card.name);
     toggle.setAttribute('aria-pressed', String(excluded));
     toggle.append(iconElement(excluded ? 'eye' : 'eye-off'), element('span', '', excluded ? 'IN' : 'OUT'));
     toggle.addEventListener('click', () => updateFrom(() => window.draftCompanion.setPoolCardExcluded(card.name, !excluded)));
     row.append(quantity, copy, toggle);
     pool.append(row);
   }
-  byId('next-demo').hidden = model.sessionMode !== 'demo';
+  byId('next-demo').hidden = model.sessionMode !== 'demo' || model.demo?.done;
 }

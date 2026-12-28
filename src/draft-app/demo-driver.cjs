@@ -69,7 +69,7 @@ function createDemoDriver({ parser, catalog, setDisplayCode, choosePickNames, on
         parser.feed(`${JSON.stringify({
           Courses: [{ CourseId: SAMPLE_COURSE_ID, InternalEventName: eventName(), CurrentModule: 'CreateMatch', ModulePayload: '', CardPool: [...snapshot.pickedCardIds], DraftId: 'sample-draft-session' }]
         })}\n`);
-        onStatus({ kind: 'demo', message: `Sample draft complete · ${snapshot.pickedCardIds.length} cards drafted · open DECKS · Next pick restarts` });
+        onStatus({ kind: 'demo', message: `Sample draft complete · ${snapshot.pickedCardIds.length} cards drafted` });
         return;
       }
       feedPack();
@@ -79,7 +79,7 @@ function createDemoDriver({ parser, catalog, setDisplayCode, choosePickNames, on
     const ids = pickIds();
     if (!ids.length) return;
     parser.feed(`${JSON.stringify({ DraftId: 'sample-draft-session', GrpIds: ids, Pack: draft.packNumber, Pick: draft.round })}\n`);
-    onStatus({ kind: 'demo', message: 'Pick locked in · Next pick deals the next pack' });
+    if (parser.snapshot().waitingForPack || !parser.snapshot().packCardIds.length) advance();
   };
 
   return {

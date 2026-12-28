@@ -1,0 +1,258 @@
+[
+  {
+    "code": "trk",
+    "name": "Star Trek",
+    "releasedAt": "2026-11-13",
+    "events": [
+      "PickTwoDraft",
+      "PremierDraftCombined",
+      "SealedCombined",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "fra",
+    "name": "Reality Fracture",
+    "releasedAt": "2026-10-02",
+    "events": [
+      "PickTwoDraft",
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "hob",
+    "name": "The Hobbit",
+    "releasedAt": "2026-08-14",
+    "events": [
+      "PickTwoDraft",
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "msh",
+    "name": "Marvel Super Heroes",
+    "releasedAt": "2026-06-26",
+    "events": [
+      "PickTwoDraft",
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "sos",
+    "name": "Secrets of Strixhaven",
+    "releasedAt": "2026-04-24",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "tmt",
+    "name": "Teenage Mutant Ninja Turtles",
+    "releasedAt": "2026-03-06",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "ecl",
+    "name": "Lorwyn Eclipsed",
+    "releasedAt": "2026-01-23",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "tla",
+    "name": "Avatar: The Last Airbender",
+    "releasedAt": "2025-11-21",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "om1",
+    "name": "Through the Omenpaths",
+    "releasedAt": "2025-09-23",
+    "events": [
+      "PickTwoDraft",
+      "Sealed",
+      "TradSealed"
+    ]
+  },
+  {
+    "code": "eoe",
+    "name": "Edge of Eternities",
+    "releasedAt": "2025-08-01",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "fin",
+    "name": "Final Fantasy",
+    "releasedAt": "2025-06-13",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "tdm",
+    "name": "Tarkir: Dragonstorm",
+    "releasedAt": "2025-04-11",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "dft",
+    "name": "Aetherdrift",
+    "releasedAt": "2025-02-14",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "pio",
+    "name": "Pioneer Masters",
+    "releasedAt": "2024-12-10",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "fdn",
+    "name": "Foundations",
+    "releasedAt": "2024-11-15",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "dsk",
+    "name": "Duskmourn: House of Horror",
+    "releasedAt": "2024-09-27",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "blb",
+    "name": "Bloomburrow",
+    "releasedAt": "2024-08-02",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "mh3",
+    "name": "Modern Horizons 3",
+    "releasedAt": "2024-06-14",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "otj",
+    "name": "Outlaws of Thunder Junction",
+    "releasedAt": "2024-04-19",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "mkm",
+    "name": "Murders at Karlov Manor",
+    "releasedAt": "2024-02-09",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "ktk",
+    "name": "Khans of Tarkir",
+    "releasedAt": "2014-09-26",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "lci",
+    "name": "The Lost Caverns of Ixalan",
+    "releasedAt": "2023-11-17",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  },
+  {
+    "code": "woe",
+    "name": "Wilds of Eldraine",
+    "releasedAt": "2023-09-08",
+    "events": [
+      "PremierDraft",
+      "Sealed",
+      "TradSealed",
+      "TradDraft"
+    ]
+  }
+]
