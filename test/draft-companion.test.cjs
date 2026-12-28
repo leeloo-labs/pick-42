@@ -486,3 +486,51 @@ test('the historical refresh rebuilds matching games together and preserves inco
   assert.deepEqual(writes[0].reviews.map(r => r.completedAt), original.map(r => r.completedAt));
   assert.equal(companion.viewModel().review.armed, false);
 });
+
+test('old review images use the correct set, faces, tokens and bonus sheet without switching PREP', async () => {
+  const requests = [];
+  const { companion } = session(undefined, {
+    reviews: { read: () => [{ id: 'game', setCode: 'WOE', deck: { cards: [] } }], write: () => {} },
+    scryfall: {
+      readCache: set => set.code === 'woe' ? { setCode: 'woe', cards: [
+        { name: "Beluna's Gatekeeper // Entry Denied", image_uris: { normal: 'adventure' },
+          card_faces: [{ name: "Beluna's Gatekeeper" }, { name: 'Entry Denied' }] },
+        { name: 'Front // Back', card_faces: [
+          { name: 'Front', image_uris: { normal: 'front' } }, { name: 'Back', image_uris: { normal: 'back' } }
+        ] }
+      ] } : null,
+      load: async (set, options) => {
+        requests.push([set.code, options.reviewOnly]);
+        const card = set.code === 'twoe' ? { name: 'Wicked // Cursed', image_uris: { normal: 'role' },
+          card_faces: [{ name: 'Wicked' }, { name: 'Cursed' }] } : { name: 'Stab Wound', image_uris: { normal: 'bonus' } };
+        return { setCode: set.code, cards: [card] };
+      }
+    }
+  });
+  companion.hydrate();
+  const preview = name => companion.reviewCard('game', name);
+  assert.equal(await companion.reviewCard('missing', 'Wicked'), null);
+  assert.equal((await preview('Entry Denied')).image, 'adventure');
+  assert.equal((await preview('Back')).image, 'back');
+  assert.equal((await preview('Front // Back')).image, 'front');
+  assert.deepEqual(requests, []);
+  const cards = await Promise.all(['Wicked', 'Cursed', 'Stab Wound'].map(preview));
+  assert.deepEqual(cards.map(card => card.image), ['role', 'role', 'bonus']);
+  assert.deepEqual(requests, [['twoe', true], ['wot', true]]);
+  assert.equal(companion.activeSetInfo().code, 'hob');
+});
+
+test('review rejects unrelated cached art and falls back to local rules when offline', async () => {
+  const { companion } = session(undefined, {
+    catalog: { 42: { name: 'Example', typeLine: 'Instant', rulesText: 'Draw a card.' } },
+    reviews: { read: () => [{ id: 'old', setCode: 'WOE', deck: { cards: [] } }], write: () => {} },
+    scryfall: {
+      readCache: () => ({ setCode: 'hob', cards: [{ name: 'Example', image_uris: { normal: 'wrong' } }] }),
+      load: async () => { throw Error('Offline'); }
+    }
+  });
+  companion.hydrate();
+  const preview = await companion.reviewCard('old', 'Example');
+  assert.equal(preview.image, null);
+  assert.equal(preview.rules, 'Draw a card.');
+});

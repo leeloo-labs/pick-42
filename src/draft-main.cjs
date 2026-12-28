@@ -384,6 +384,7 @@ function registerIpc() {
   ipcMain.handle('draft:set-active-set', (_event, setCode) => companion.setActiveSet(setCode));
   ipcMain.handle('draft:refresh-set-catalog', () => companion.refreshSetCatalog());
   ipcMain.handle('draft:retry-set-cards', () => companion.retrySetCards());
+  ipcMain.handle('draft:review-card', (_event, id, name) => companion.reviewCard(id, name));
   ipcMain.handle('draft:set-prep-format', (_event, format) => companion.setPrepFormat(format));
   ipcMain.handle('draft:start-demo', (_event, mode) => { companion.startDemo(mode); return viewModel(); });
   ipcMain.handle('draft:advance-demo', (_event, finish) => { companion.advanceDemo(finish); return viewModel(); });

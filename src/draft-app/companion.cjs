@@ -113,6 +113,48 @@ function createDraftCompanion({
     return registeredBuild(draftState.arenaDeck?.mainDeck, builds, explicitBuildId())?.id || null;
   }
   let scryfallIndex = {};
+  // Reviews can belong to another event. Read its set on demand, without
+  // changing PREP, registering rating names or sending game data to Scryfall.
+  const reviewIndexes = new Map();
+  async function reviewIndex(code) {
+    if (!scryfall || !validSetCode(code)) return null;
+    if (code === currentSet.code && scryfallState.kind === 'ready') return scryfallIndex;
+    if (reviewIndexes.has(code)) return reviewIndexes.get(code);
+    const set = setDefinition(code);
+    const matches = data => data?.cards?.length && data.setCode?.toLowerCase() === code;
+    const pending = (async () => {
+      const cache = await scryfall.readCache(set);
+      const data = matches(cache) ? cache : await scryfall.load(set, { reviewOnly: true });
+      return matches(data) ? buildScryfallIndex(data.cards) : null;
+    })().catch(() => null);
+    reviewIndexes.set(code, pending);
+    if (reviewIndexes.size > 8) reviewIndexes.delete(reviewIndexes.keys().next().value);
+    const index = await pending;
+    if (!index && reviewIndexes.get(code) === pending) reviewIndexes.delete(code);
+    return index;
+  }
+
+  async function reviewCard(id, name) {
+    const review = reviewState.active?.id === id ? reviewState.active : reviewState.reviews.find(game => game.id === id);
+    if (!review || typeof name !== 'string' || !name.trim()) return null;
+    const code = validSetCode(review.setCode) ? review.setCode.trim().toLowerCase() : null;
+    const key = normalizeCardName(name);
+    const base = await reviewIndex(code);
+    let card = findScryfallCard(base, name);
+    if (base && !card) {
+      // Tokens (including the two halves of a Role token) and bonus
+      // sheets are separate Scryfall sets, outside the draft set index.
+      const bonus = { woe: 'wot', bro: 'brr', mom: 'mul', otj: 'otp', stx: 'sta' }[code];
+      card = findScryfallCard(await reviewIndex('t' + code), name);
+      if (!card && bonus) card = findScryfallCard(await reviewIndex(bonus), name);
+    }
+    if (!card?.imageUris?.normal && card?.cardFaces?.[0]?.imageUris?.normal) card = card.cardFaces[0];
+    const local = !card?.oracleText && Object.values(catalog).find(entry => normalizeCardName(entry.name) === key);
+    return {
+      image: card?.imageUris?.normal || null, artist: card?.artist || '',
+      type: card?.typeLine || local?.typeLine || '', rules: card?.oracleText || local?.rulesText || ''
+    };
+  }
   let scryfallState = {
     kind: 'loading',
     setCode: currentSet.code,
@@ -949,6 +991,7 @@ function createDraftCompanion({
     completeLogScan,
     logRotated,
     initializeScryfall,
+    reviewCard,
     refreshSetCatalog,
     async retrySetCards() { await initializeScryfall(); return viewModel(); },
     augmentCatalog,

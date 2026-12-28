@@ -243,6 +243,7 @@ function renderView() {
   byId('draft-view').hidden = activeView !== 'draft' || welcome;
   byId('deck-view').hidden = activeView !== 'decks';
   byId('play-view').hidden = activeView !== 'play';
+  if (activeView !== 'play') reviewPreview.close();
   byId('build-view').hidden = activeView !== 'build';
   byId('show-draft').classList.toggle('active', activeView === 'draft');
   byId('show-decks').classList.toggle('active', activeView === 'decks');

@@ -1045,6 +1045,29 @@ button { color: inherit; }
 /* Post-game review is deliberately ruthless: summary, variance, draw quality, contributions. */
 .review-workspace { display: block; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #8c858f transparent; }
 .review-workspace[hidden] { display: none; }
+.review-card-ref {
+  display: inline; padding: 0; border: 0; border-radius: 2px; background: transparent;
+  font: inherit; color: inherit; letter-spacing: inherit; text-align: inherit; cursor: help;
+  text-decoration: underline dotted rgba(112,84,179,.62); text-underline-offset: 3px;
+}
+.review-card-ref:hover, .review-card-ref:focus-visible, .review-card-ref[aria-describedby] {
+  background: rgba(112,84,179,.12); color: #51338a; text-decoration-style: solid;
+}
+#review-card-preview {
+  position: fixed; z-index: 100; pointer-events: none; width: min(340px, 62vh - 38px, 100vw - 24px);
+  color: var(--ink); filter: drop-shadow(0 8px 18px rgba(26,20,32,.32));
+}
+#review-card-preview img { display: block; width: 100%; border-radius: 4.75% / 3.4%; }
+#review-card-preview > small {
+  display: block; width: fit-content; max-width: 100%; margin: 4px auto 0; padding: 3px 8px;
+  background: #29252b; color: #fff; font-size: var(--text-sm); border-radius: var(--radius-sm);
+}
+.review-card-text {
+  display: grid; gap: var(--space-2); padding: var(--space-5); border-radius: var(--radius-lg);
+  background: var(--brand-paper); font-size: var(--text-lg); line-height: 1.45;
+}
+.review-card-text small { color: var(--muted); }
+.review-card-text p { margin: 0; white-space: pre-line; font-size: var(--text-base); }
 .review-main { width: min(1120px, 100%); min-width: 0; margin: 0 auto; padding: 25px 28px 34px; }
 .review-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
 .review-heading h1 { margin: 7px 0 0; font-size: 27px; font-weight: 680; letter-spacing: -.04em; }
@@ -1165,7 +1188,8 @@ button { color: inherit; }
 .review-impact-list { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px; margin-top: 14px; }
 .review-impact-row { padding: 10px 11px; border: 1px solid rgba(47,42,50,.1); border-radius: 9px; background: rgba(255,255,255,.3); }
 .review-impact-row > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.review-impact-row strong { overflow: hidden; font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.review-impact-row strong { min-width: 0; font-size: 12px; font-weight: 700; }
+.review-impact-row strong .review-card-ref { max-width: 100%; overflow-wrap: anywhere; }
 .review-impact-marker { display: inline-flex; margin-right: 6px; vertical-align: -2px; }
 .review-impact-marker .lucide { width: 13px; height: 13px; }
 .review-impact-row.drawn .review-impact-marker { color: var(--green); }

@@ -1,6 +1,7 @@
 'use strict';
 
 // Play view: post-game reviews, event history, and verdicts.
+const reviewPreview = createReviewPreview();
 
 function renderReviewImpactList(id, cards, emptyText, formatter = null) {
   const list = byId(id);
@@ -209,6 +210,7 @@ function renderReviewGameStrip(groups, displayed, latest) {
 }
 
 function renderReview() {
+  reviewPreview.close();
   const reviewState = model.review || { status: 'off', reviews: [] };
   const reviews = [...(reviewState.reviews || [])]
     .sort((left, right) => String(left.completedAt || '').localeCompare(String(right.completedAt || '')));
@@ -399,4 +401,5 @@ function renderReview() {
     iconElement('shield-check'),
     element('span', '', 'Pick 42 reports observable evidence and does not assign causal credit from one game.')
   );
+  linkReviewCards(content, review, reviews);
 }

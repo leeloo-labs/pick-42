@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('draftCompanion', {
   setActiveSet: (setCode) => ipcRenderer.invoke('draft:set-active-set', setCode),
   refreshSetCatalog: () => ipcRenderer.invoke('draft:refresh-set-catalog'),
   retrySetCards: () => ipcRenderer.invoke('draft:retry-set-cards'),
+  reviewCard: (id, name) => ipcRenderer.invoke('draft:review-card', id, name),
   setPrepFormat: (format) => ipcRenderer.invoke('draft:set-prep-format', format),
   startDemo: (mode) => ipcRenderer.invoke('draft:start-demo', mode),
   advanceDemo: finish => ipcRenderer.invoke('draft:advance-demo', finish),

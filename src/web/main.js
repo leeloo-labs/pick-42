@@ -100,7 +100,10 @@ const scryfallAdapter = {
     const cached = readStoredJson(scryfallCacheKey(set.code));
     return cached?.cards?.length ? cached : null;
   },
-  load: async (set = ACTIVE_SET) => {
+  load: async (set = ACTIVE_SET, { reviewOnly = false } = {}) => {
+    // The companion already checked storage and retains historical indexes
+    // in memory. A save notification would redraw the active hover target.
+    if (reviewOnly) return fetchScryfallSet({ setCode: set.scryfallSetCode });
     const cached = scryfallAdapter.readCache(set);
     let payload;
     if (cached && Date.now() - (cached.fetchedAt || 0) < SCRYFALL_CACHE_TTL_MS) {
@@ -553,6 +556,7 @@ window.draftCompanion = {
   setActiveSet: async (setCode) => companion.setActiveSet(setCode),
   refreshSetCatalog: async () => companion.refreshSetCatalog(),
   retrySetCards: async () => companion.retrySetCards(),
+  reviewCard: (id, name) => companion.reviewCard(id, name),
   setPrepFormat: async (format) => companion.setPrepFormat(format),
   setPoolCardExcluded: async (cardName, excluded) => companion.setPoolCardExcluded(cardName, excluded),
   startDemo: async (mode) => {
