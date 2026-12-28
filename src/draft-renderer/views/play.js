@@ -268,14 +268,33 @@ function renderReview() {
   shapeStat.title = gameShape.detail || '';
   const turningPoint = analysis.turningPoint || {};
   const turningPointCard = byId('review-turning-point-card');
-  turningPointCard.hidden = !turningPoint.detected;
-  if (turningPoint.detected) {
+  turningPointCard.hidden = !turningPoint.detected || review.won;
+  if (!turningPointCard.hidden) {
     setText('review-turning-point-label', turningPoint.label || 'TACTICAL EXPOSURE');
     setText('review-turning-point-title', turningPoint.title || 'A tactical exposure changed the game');
     setText('review-turning-point-confidence', turningPoint.confidence || 'HIGH · ACTION AND LETHAL LINE CONFIRMED');
     setText('review-turning-point-summary', turningPoint.summary || 'The recorded combat action directly opened the immediately following lethal line.');
     setText('review-turning-point-action', turningPoint.action || 'Treat this as tactical evidence, not proof that the deck failed.');
   }
+  const moments = [...(analysis.highlights || [])];
+  if (review.won && turningPoint.detected && (analysis.verdict?.scope !== 'game' || analysis.verdict?.label !== turningPoint.label)) {
+    moments.push({ turn: turningPoint.turn, text: turningPoint.summary + ' ' + turningPoint.action });
+  }
+  const grouped = new Map();
+  for (const moment of moments) {
+    if (!grouped.has(moment.turn)) grouped.set(moment.turn, []);
+    grouped.get(moment.turn).push(moment.text);
+  }
+  const rows = [...grouped].map(([turn, lines]) => {
+    const row = element('li');
+    row.append(element('strong', '', 'Turn ' + turn), element('span', '', lines.join(' ')));
+    return row;
+  });
+  byId('review-moments').hidden = !rows.length;
+  const more = byId('review-more-moments');
+  more.hidden = rows.length <= 6;
+  byId('review-moment-list').replaceChildren(...(more.hidden ? rows : rows.slice(0, 4)));
+  byId('review-moment-extra').replaceChildren(...(more.hidden ? [] : rows.slice(4)));
   const variance = analysis.variance || {};
   const varianceLevel = String(variance.level || 'LOW').toLowerCase();
   setText('review-variance-title', variance.headline || 'Collecting mana evidence');
@@ -326,6 +345,9 @@ function renderReview() {
   }
 
   renderReviewImpactList('review-mvp-list', contributions.mvp, contributions.mvpEmpty || 'No evidence-backed MVP yet.');
+  const otherDamage = (contributions.damage || []).slice(contributions.mvp?.length || 0);
+  byId('review-other-damage').hidden = !otherDamage.length;
+  renderReviewImpactList('review-damage-list', otherDamage, '');
   renderReviewImpactList('review-lvp-list', contributions.lvp, contributions.lvpEmpty || 'No evidence-backed LVP.');
   const verdict = analysis.verdict || {};
   const series = analysis.series || {};

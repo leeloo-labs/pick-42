@@ -17,6 +17,7 @@ const { normalizeFormat, summarizeArchetypeCorpus } = require('../draft/archetyp
 const { DraftLogParser } = require('../draft/draft-log-parser.cjs');
 const {
   GameReviewTracker,
+  CAPTURE_VERSION,
   analyzePostGameReview,
   clampManualRecord,
   deckFingerprint,
@@ -360,10 +361,12 @@ function createDraftCompanion({
 
   function rebuildLatestLegacyReview() {
     const stored = reviewTracker.snapshot().reviews || [];
-    const legacy = stored.find((review) => Number(review.captureVersion || 0) < 5 && review.matchId && review.deck?.total >= 35);
-    if (!legacy) return false;
+    const candidates = stored.filter(review => Number(review.captureVersion || 0) < CAPTURE_VERSION && review.matchId && review.deck?.total >= 35);
+    if (!candidates.length) return false;
     const logText = readLogText();
     if (!logText) return false;
+    const legacy = candidates.find(review => logText.includes(review.matchId));
+    if (!legacy) return false;
     const replayParser = new ArenaLogParser({ catalog, maxEvents: 240 });
     const replayTracker = new GameReviewTracker({ maxReviews: 1 });
     const context = {
@@ -375,7 +378,7 @@ function createDraftCompanion({
     };
     replayTracker.arm(context);
     replayParser.on('state', (state) => {
-      if (state.matchId === legacy.matchId) replayTracker.consume(state, context);
+      if (state.matchId === legacy.matchId && state.gameNumber === legacy.gameNumber) replayTracker.consume(state, context);
     });
     try {
       replayParser.feed(logText);
@@ -383,7 +386,8 @@ function createDraftCompanion({
       return false;
     }
     const rebuilt = replayTracker.snapshot().reviews.find((review) => review.id === legacy.id);
-    if (!rebuilt) return false;
+    if (!rebuilt || rebuilt.won !== legacy.won || rebuilt.turns < legacy.turns ||
+        rebuilt.cardsSeenCount < legacy.cardsSeenCount || !rebuilt.openingHand?.length) return false;
     const next = replaceRebuiltReviewInPlace(stored, legacy, rebuilt);
     reviewTracker.hydrate(next);
     persistReviews();

@@ -95,6 +95,13 @@ class ArenaLogParser extends EventEmitter {
   #clearGameState({ connected, localSeatId }) {
     this.objects = new Map();
     this.objectRoots = new Map();
+    this.handIdentities = new Map();
+    this.tokenOrigins = new Map();
+    this.abilityParents = new Map();
+    this.damageKeys = new Set();
+    this.mulliganResponses = new Set();
+    this.redraws = 0;
+    this.keptAfter = null;
     this.zones = new Map();
     this.players = new Map();
     this.seenCardIds = new Set();
@@ -128,6 +135,7 @@ class ArenaLogParser extends EventEmitter {
       combatChoices: [],
       availableActions: [],
       events: [],
+      reviewEvents: [],
       lastUpdatedAt: null
     };
     this.hasInitialGameState = false;
@@ -162,6 +170,15 @@ class ArenaLogParser extends EventEmitter {
 
       if (typeof value.type === 'string' && value.type.startsWith('GREMessageType_')) {
         this.#handleGreMessage(value);
+      }
+      if (value.type === 'ClientMessageType_MulliganResp' && !this.state.turn.number) {
+        const decision = value.mulliganResp?.decision;
+        const key = [value.gameStateId, value.respId, decision].join(':');
+        if (!this.mulliganResponses.has(key) && this.keptAfter === null) {
+          this.mulliganResponses.add(key);
+          if (decision === 'MulliganOption_Mulligan') this.redraws++;
+          if (decision === 'MulliganOption_AcceptHand') this.keptAfter = this.redraws;
+        }
       }
       if (value.type === 'ClientMessageType_DeclareAttackersResp') {
         this.#handleClientMessage(value);
@@ -280,13 +297,14 @@ class ArenaLogParser extends EventEmitter {
     this.#applyGameInfo(update.gameInfo);
     this.#applyPlayers(update.players, wasInitialized);
     this.#applyObjects(update.gameObjects);
-    this.#applyDeletedObjects(update.diffDeletedInstanceIds);
     this.#applyZones(update.zones, wasInitialized);
     this.#applyTurn(update.turnInfo, previousTurn, wasInitialized);
     this.#reconcileCombatChoice();
     if (previousTurn.step === 'Declare attackers' && this.state.turn.step !== 'Declare attackers') this.pendingCombatChoice = null;
     this.#applyActions(update.actions);
-    this.#applyAnnotations(update.annotations);
+    this.state.reviewEvents = [];
+    this.#applyAnnotations(update.annotations || [], update);
+    this.#applyDeletedObjects(update.diffDeletedInstanceIds);
 
     this.hasInitialGameState = true;
     this.#emitState();
@@ -354,6 +372,7 @@ class ArenaLogParser extends EventEmitter {
       if (!instanceId) continue;
       const previous = this.objects.get(instanceId) || {};
       const next = { ...previous, ...patch, instanceId };
+      if (next.type === 'GameObjectType_Ability' && next.parentId) this.abilityParents.set(instanceId, Number(next.parentId));
       if (!this.objectRoots.has(instanceId)) this.objectRoots.set(instanceId, instanceId);
       if (next.grpId) this.seenCardIds.add(Number(next.grpId));
       this.objects.set(instanceId, next);
@@ -441,7 +460,54 @@ class ArenaLogParser extends EventEmitter {
     this.state.availableActions = localActions;
   }
 
-  #applyAnnotations(annotations) {
+  // Only keep compact links involving our own visible cards. Deleted stack
+  // objects are still available until this batch has been interpreted.
+  #reviewAnnotations(annotations, persistent) {
+    const turn = this.state.turn.number;
+    const own = (id) => {
+      const obj = this.objects.get(id);
+      const card = obj?.grpId ? this.#cardForObject(obj) : this.handIdentities.get(this.#stableInstanceId(id));
+      if (!card?.grpId || !this.state.localSeatId || card.ownerSeatId !== this.state.localSeatId) return null;
+      return { name: card.name, ownerSeatId: card.ownerSeatId, stableId: card.stableId, instanceId: id, grpId: card.grpId, objectType: card.objectType };
+    };
+    const origin = (id) => {
+      const parent = this.abilityParents.get(id) || id;
+      const card = this.tokenOrigins.get(parent) || own(parent);
+      if (card?.objectType === 'GameObjectType_Card') return card;
+      return null;
+    };
+    const link = (kind, source, target) => {
+      if (!source || !target) return;
+      this.state.reviewEvents.push({ kind, turn, source, target });
+    };
+    for (const a of annotations) {
+      const from = Number(a.affectorId);
+      const types = [a.type].flat();
+      for (const rawId of a.affectedIds || []) {
+        const id = Number(rawId);
+        if (types.includes('AnnotationType_TokenCreated')) {
+          const creator = origin(from);
+          if (creator) this.tokenOrigins.set(id, creator);
+          link('token', creator, own(id));
+        }
+        if (!types.includes('AnnotationType_ZoneTransfer')) continue;
+        const category = this.#annotationString(a, ['category']);
+        if (category === 'PlayLand') link('land', own(id), own(id));
+        if (category === 'Draw') link('draw', origin(from), own(id));
+        if (category === 'Return' && this.zones.get(this.#annotationNumber(a, ['zone_dest']))?.type === 'ZoneType_Hand') {
+          link('return', origin(from), own(id));
+        }
+      }
+    }
+    for (const a of persistent) {
+      if (![a.type].flat().includes('AnnotationType_AddAbility')) continue;
+      const source = own(Number(a.affectorId));
+      if (!source || !/\bgains? double strike\b/i.test(this.catalog[source.grpId]?.rulesText || '')) continue;
+      for (const id of a.affectedIds || []) link('doubleStrike', source, own(Number(id)));
+    }
+  }
+
+  #applyAnnotations(annotations, update) {
     if (!Array.isArray(annotations)) return;
     for (const annotation of annotations) {
       const types = Array.isArray(annotation.type) ? annotation.type : [annotation.type];
@@ -452,6 +518,7 @@ class ArenaLogParser extends EventEmitter {
       this.objectRoots.set(originalId, this.#stableInstanceId(originalId));
       this.objectRoots.set(newId, this.#stableInstanceId(originalId));
     }
+    this.#reviewAnnotations(annotations, update.persistentAnnotations || []);
     // Casts are announced by zone-transfer annotations. Emitting them as events
     // matters because a cast that is countered within one log batch never
     // appears in any stack snapshot — the annotation is the only trace.
@@ -466,7 +533,8 @@ class ArenaLogParser extends EventEmitter {
       // the printed card is what hand and deck evidence know it as. The stack
       // instance may also exist only as a bare zone entry.
       const direct = this.objects.get(castId);
-      const rootObject = this.objects.get(this.#stableInstanceId(castId));
+      const rootId = this.#stableInstanceId(castId);
+      const rootObject = this.handIdentities.get(rootId) || this.objects.get(rootId);
       const identity = (rootObject?.grpId ? rootObject : null) || (direct?.grpId ? direct : null) || direct || { instanceId: castId };
       const sourceCard = this.#cardForObject(identity);
       const faceCard = direct?.grpId && rootObject?.grpId && Number(direct.grpId) !== Number(rootObject.grpId)
@@ -480,15 +548,25 @@ class ArenaLogParser extends EventEmitter {
         faceCard
       });
     }
-    for (const annotation of annotations) {
+    for (const [index, annotation] of annotations.entries()) {
       const types = Array.isArray(annotation.type) ? annotation.type : [annotation.type];
       if (!types.includes('AnnotationType_DamageDealt')) continue;
       const amount = this.#annotationNumber(annotation, ['damage', 'amount']);
       const sourceId = Number(annotation.affectorId || annotation.sourceId || 0);
       const source = this.#cardForObject(this.objects.get(sourceId));
       const affectedIds = (annotation.affectedIds || []).map(Number).filter(Number.isFinite);
+      // Arena may resend a state. Two tokens with identical text in one
+      // combat step still have distinct source and annotation IDs.
+      const identity = annotation.id ?? (update.gameStateId != null ? [update.gameStateId, index].join('/') : null);
+      const eventKey = [this.state.turn.number, identity, sourceId, ...affectedIds, amount].join(':');
+      if (identity !== null && this.damageKeys.has(eventKey)) continue;
+      if (identity !== null) this.damageKeys.add(eventKey);
       this.#addEvent({
         kind: 'damage',
+        annotationKey: identity !== null ? eventKey : null,
+        step: this.state.turn.step,
+        tokenCreator: this.tokenOrigins.get(sourceId) || null,
+        hitCreature: affectedIds.some(id => /\bCreature\b/i.test(this.#cardForObject(this.objects.get(id))?.typeLine || '')),
         title: amount ? `${amount} damage dealt` : 'Damage dealt',
         detail: source?.name || 'Combat or spell damage',
         amount,
@@ -548,7 +626,7 @@ class ArenaLogParser extends EventEmitter {
 
   #addEvent(event) {
     const fingerprint = `${event.kind}|${event.title}|${event.detail}|${this.state.turn.number}|${this.state.turn.phase}`;
-    if (this.state.events[0]?.fingerprint === fingerprint) return;
+    if (event.kind !== 'damage' && this.state.events[0]?.fingerprint === fingerprint) return;
     this.state.events.unshift({
       id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
       timestamp: new Date().toISOString(),
@@ -625,7 +703,7 @@ class ArenaLogParser extends EventEmitter {
         label: this.#seatLabel(player.seatId),
         life: player.lifeTotal ?? null,
         maxHandSize: player.maxHandSize ?? null,
-        mulligans: player.mulliganCount ?? player.mulligansTaken ?? null
+        mulligans: player.mulliganCount ?? player.mulligansTaken ?? (player.seatId === localSeat ? this.keptAfter : null)
       }))
       .sort((a, b) => a.seatId - b.seatId);
 
@@ -638,6 +716,9 @@ class ArenaLogParser extends EventEmitter {
       exile: this.#countZone('ZoneType_Exile', seatId)
     }));
     this.state.hand = localSeat ? this.#cardsInZone('ZoneType_Hand', localSeat) : [];
+    for (const card of this.state.hand) {
+      if (card.grpId && !this.handIdentities.has(card.stableId)) this.handIdentities.set(card.stableId, card);
+    }
     this.state.graveyard = localSeat ? this.#cardsInZone('ZoneType_Graveyard', localSeat) : [];
     this.state.exile = localSeat ? this.#cardsInZone('ZoneType_Exile', localSeat) : [];
     this.state.battlefield = this.#cardsInZone('ZoneType_Battlefield');

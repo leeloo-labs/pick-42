@@ -411,6 +411,24 @@
               <strong id="review-turning-point-action" class="review-verdict-action">—</strong>
             </section>
 
+            <section id="review-moments" class="review-card review-moments" hidden>
+              <header class="review-section-heading"><div><span class="eyebrow icon-label"><i data-lucide="route"></i>KEY PLAYS</span><h2>How the game unfolded</h2></div></header>
+              <ol id="review-moment-list"></ol>
+              <details id="review-more-moments" class="review-disclosure" hidden><summary>More recorded highlights</summary><ol id="review-moment-extra"></ol></details>
+            </section>
+
+            <div class="review-contribution-grid">
+              <section class="review-card review-contribution-card mvp">
+                <header class="review-section-heading"><div><span class="eyebrow icon-label"><i data-lucide="award"></i>MVP CANDIDATES</span><h2>Damage to opponents first</h2></div></header>
+                <div id="review-mvp-list" class="review-impact-list"></div>
+                <details id="review-other-damage" class="review-disclosure" hidden><summary>More damage by card</summary><div id="review-damage-list" class="review-impact-list"></div></details>
+              </section>
+              <section class="review-card review-contribution-card lvp">
+                <header class="review-section-heading"><div><span class="eyebrow icon-label"><i data-lucide="triangle-alert"></i>LVP CANDIDATES</span><h2>Repeated casting problems</h2></div></header>
+                <div id="review-lvp-list" class="review-impact-list"></div>
+              </section>
+            </div>
+
             <section class="review-card review-variance-card">
               <header class="review-section-heading">
                 <div><span class="eyebrow icon-label"><i data-lucide="gauge"></i>MANA VARIANCE</span><h2 id="review-variance-title">No strong mana-variance signal</h2></div>
@@ -448,17 +466,6 @@
               <details class="review-disclosure"><summary>See cards added and cut</summary><div id="review-build-diff" class="review-build-diff"></div></details>
               <p class="review-analysis-note">Deviations are context, not verdicts: only repeated, evidence-backed results argue for a change.</p>
             </section>
-
-            <div class="review-contribution-grid">
-              <section class="review-card review-contribution-card mvp">
-                <header class="review-section-heading"><div><span class="eyebrow icon-label"><i data-lucide="award"></i>MVP CANDIDATES</span><h2>Strongest visible contribution</h2></div></header>
-                <div id="review-mvp-list" class="review-impact-list"></div>
-              </section>
-              <section class="review-card review-contribution-card lvp">
-                <header class="review-section-heading"><div><span class="eyebrow icon-label"><i data-lucide="triangle-alert"></i>LVP CANDIDATES</span><h2>Supported negative evidence only</h2></div></header>
-                <div id="review-lvp-list" class="review-impact-list"></div>
-              </section>
-            </div>
 
             <p id="review-disclaimer" class="local-note review-footnote"><i data-lucide="shield-check"></i><span>Pick 42 reports observable evidence and does not assign causal credit from one game.</span></p>
           </div>

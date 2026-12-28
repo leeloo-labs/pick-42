@@ -133,7 +133,10 @@ test('rejects an off-color replacement even when its raw score is higher', () =>
   } });
   tracker.consume(state({ turn: 1, hand: [finisher], lands: [swampOne] }));
   tracker.consume(state({ turn: 3, hand: [finisher], lands: [swampOne, swampTwo] }));
-  tracker.consume(state({ turn: 5, hand: [finisher], lands: [swampOne, swampTwo, swampThree], complete: true, won: false }));
+  for (const turn of [5, 7, 9, 11, 13]) {
+    tracker.consume(state({ turn, hand: [finisher], lands: [swampOne, swampTwo, swampThree], complete: turn === 13, won: turn === 13 ? false : null }));
+  }
+  assert.deepEqual(tracker.snapshot().latest.stranded[0].turnNumbers, [5, 6, 7]);
 
   const suggestion = tracker.snapshot().latest.suggestion;
   assert.equal(suggestion.kind, 'card-swap');
@@ -171,7 +174,8 @@ test('counts multiple copies stranded on one turn as one distinct turn', () => {
   const second = card(52, 'Double-Black Spell', '{1}{B}{B}', 'Instant');
   tracker.arm({ deck: { name: 'Rakdos', cards: [], lands: [], cuts: [], total: 40, mana: { sources: { B: 10, R: 7 }, targets: {} } } });
   tracker.consume(state({ turn: 1, hand: [first, second], lands: [swampOne] }));
-  tracker.consume(state({ turn: 3, hand: [first, second], lands: [swampOne, swampTwo], complete: true, won: false }));
+  for (const turn of [3, 5, 7]) tracker.consume(state({ turn, hand: [first, second], lands: [swampOne, swampTwo], complete: turn === 7, won: turn === 7 ? false : null }));
+  assert.deepEqual(tracker.snapshot().latest.stranded[0].turnNumbers, [3, 4]);
   assert.equal(tracker.snapshot().latest.stranded[0].turns, 2);
 });
 
@@ -349,7 +353,7 @@ test('migrates the old Bat-Cloud and off-color recommendation out of saved revie
   }]);
 
   const review = tracker.snapshot().latest;
-  assert.equal(review.analysisVersion, 4);
+  assert.equal(review.analysisVersion, 5);
   assert.deepEqual(review.stranded, []);
   assert.equal(review.suggestion.kind, 'hold');
   assert.ok(review.observations.some((fact) => /conditional cost reduction/i.test(fact)));
@@ -855,7 +859,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 5);
+  assert.equal(review.captureVersion, 6);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1211,7 +1215,7 @@ test('a cast that never snapshots on the stack is excluded from LVP', () => {
 
   const review = tracker.snapshot().latest;
   assert.equal(review.status, 'complete');
-  assert.equal(review.stranded[0]?.name, 'Countered Dragon', 'curve evidence is still recorded');
+  assert.deepEqual(review.stranded, [], 'waiting before turn seven is normal for a seven-drop');
   assert.ok(review.observations.some((fact) => /cast but never reached the battlefield/.test(fact)));
 
   const analyzed = analyzePostGameReview(review, { seventeenLands: [] });
@@ -1266,4 +1270,76 @@ test('Sealed records use format caps and Traditional Sealed counts completed mat
   const [group] = reviewEventGroups(games, { manualRecords: { sealed: { wins: 3, losses: 1 } } });
   assert.equal(group.record, '4-1');
   assert.equal(group.trophy, true);
+});
+
+test('Izzet finish preserves independent token hits, Adventures, draw links and the actual lethal split', () => {
+  const catalog = {
+    101: { name: 'Two-Headed Hunter', typeLine: 'Creature' },
+    102: { name: 'Song of Totentanz', typeLine: 'Sorcery' },
+    103: { name: 'Into the Fae Court', typeLine: 'Sorcery' },
+    104: { name: 'Twice the Rage', typeLine: 'Instant — Adventure', rulesText: 'Target creature gains double strike until end of turn.' },
+    105: { name: 'Twining Twins', typeLine: 'Creature' },
+    106: { name: 'Rat', typeLine: 'Creature' },
+    107: { name: 'Faerie', typeLine: 'Creature' },
+    110: { name: 'Island', typeLine: 'Basic Land' }
+  };
+  const parser = new ArenaLogParser({ catalog });
+  const tracker = new GameReviewTracker();
+  tracker.arm({ deck: { total: 40, cards: [101, 102, 103, 105].map(id => catalog[id]), lands: [] } });
+  parser.on('state', snapshot => tracker.consume(snapshot));
+  for (const message of require('../fixtures/review-finish.json')) parser.feed(JSON.stringify(message));
+  const review = tracker.snapshot().latest;
+  assert.equal(review.mulligans, 0);
+  assert.equal(review.cardsPlayed.find(c => c.name === 'Two-Headed Hunter').quantity, 1);
+  assert.equal(review.cardsPlayed.find(c => c.name === 'Two-Headed Hunter').castFaceName, 'Twice the Rage');
+  const song = review.cardsPlayed.find(c => c.name === 'Song of Totentanz');
+  assert.equal(song.playerDamage, 12);
+  assert.equal(song.creatureDamage, 1);
+  assert.equal(song.tokenPlayerDamage, 12);
+  const { verdict, highlights, contributions, turningPoint } = analyzePostGameReview(review).postGame;
+  assert.equal(verdict.label, 'COMEBACK WIN');
+  assert.equal(turningPoint.damage, 8);
+  assert.match(verdict.summary, /Hunter \(6\).*Faerie \(2\)/);
+  assert.match(highlights.map(h => h.text).join(), /double strike.*8.*5 Rat tokens.*12.*drew 3 cards/);
+  assert.equal(contributions.mvp[0].name, song.name);
+  assert.equal(turningPointAnalysis({ ...review, damageEvents: review.damageEvents.slice(0, -1) }).detected, false);
+  assert.equal(turningPointAnalysis({ ...review, result: { ...review.result, reason: 'Concede' } }).detected, false);
+});
+
+test('only an observed keep confirms mulligans and repeated responses count once', () => {
+  const parser = new ArenaLogParser();
+  const patch = () => parser.feed(JSON.stringify({ type: 'GREMessageType_GameStateMessage', systemSeatIds: [1],
+    gameStateMessage: { players: [{ systemSeatNumber: 1 }, { systemSeatNumber: 2 }] } }));
+  const respond = (decision, respId) => parser.feed(JSON.stringify({ type: 'ClientMessageType_MulliganResp', respId, mulliganResp: { decision } }));
+  patch();
+  assert.equal(parser.snapshot().players[0].mulligans, null);
+  respond('MulliganOption_Mulligan', 1);
+  respond('MulliganOption_Mulligan', 1);
+  respond('MulliganOption_AcceptHand', 2);
+  patch();
+  assert.deepEqual(parser.snapshot().players.map(p => p.mulligans), [1, null]);
+});
+
+test('seeing all four top names in 24 cards with two pairs is above average and not near-ceiling', () => {
+  const cards = [2, 1, 2, 1].map((quantity, i) => ({ name: 'Top ' + i, quantity, typeLine: 'Creature' }));
+  const seventeenLands = cards.map(c => ({ name: c.name, gamesInHand: 8000, improvementInHand: 4 }));
+  const drawnCards = [...cards.map(c => ({ ...c, quantity: 1 })), { name: 'Others', quantity: 20 }];
+  const { drawQuality } = analyzePostGameReview({ won: true, captureVersion: 6, deck: { total: 40, cards }, drawnCards }, { seventeenLands }).postGame;
+  assert.equal(drawQuality.tier, 'strong');
+  assert.ok(Math.abs(drawQuality.allProbability - 0.2417697049) < 1e-8);
+  assert.match(drawQuality.summary, /24.2%/);
+});
+
+test('creature removal is separate from opponent damage and pre-curve waits are removed on load', () => {
+  const tracker = new GameReviewTracker();
+  tracker.hydrate([{ id: 'legacy', analysisVersion: 4, deck: { total: 40, cards: [{ name: 'Twins' }, { name: 'Bolt' }] },
+    stranded: [{ name: 'Twins', kind: 'curve', manaValue: 4, turnNumbers: [2, 3], turns: 2 }],
+    observations: ['Twins was stranded across 2 turns.'],
+    cardsPlayed: [{ name: 'Bolt', playerDamage: 0, creatureDamage: 10, damage: 10 }, { name: 'Twins', playerDamage: 8, damage: 8 }] }]);
+  const latest = tracker.snapshot().latest;
+  assert.deepEqual(latest.stranded, []);
+  assert.deepEqual(latest.observations, []);
+  const { contributions } = analyzePostGameReview(latest).postGame;
+  assert.equal(contributions.mvp[0].name, 'Twins');
+  assert.match(contributions.damage[1].detail, /10 to creatures/);
 });
