@@ -38,12 +38,88 @@ function winningFinish(review) {
   };
 }
 
+// A concession describes the last public position. It never supplies a
+// missing damage event or proves that a pending spell would have resolved.
+function combatConcession(review) {
+  const end = review.finalCombat;
+  if (review.result?.reason !== 'Concede' || typeof review.won !== 'boolean'
+      || !end?.attackers?.length || end.turn !== review.turns) return null;
+  const count = end.attackers.length;
+  const attack = count === 1 ? end.attackers[0].name : count + ' creatures';
+  const block = end.blockers.length === 1 ? end.blockers[0].name : end.blockers.length + ' creatures';
+  const lines = [(end.attacking ? 'You attacked with ' : 'Your opponent attacked with ') + attack + '.'];
+  if (end.blockers.length) lines.push((end.attacking ? 'Your opponent blocked with ' : 'You blocked with ') + block + '.');
+  if (end.unblocked) {
+    const { count, power } = end.unblocked;
+    lines.push((count === 1 ? 'The unblocked attacker had ' : 'The ' + count + ' unblocked attackers had ')
+      + power + (count === 1 ? ' power.' : ' total power.'));
+  }
+  const last = review.gameTrajectory?.at(-1);
+  const score = last?.gameTurn === end.turn && last.you?.life > 0 && last.opponent?.life > 0
+    ? ' at ' + (review.won ? last.opponent.life : last.you.life) + ' life' : '';
+  const conceded = (review.won ? 'Your opponent conceded' : 'You conceded') + score;
+  if (end.spells.length === 1) {
+    const { name, target } = end.spells[0];
+    const role = target?.role === 'blocker' ? end.blockers : end.attackers;
+    const detail = target ? ' targeting ' + (target.yours ? 'your ' : 'the opposing ')
+      + (role.length === 1 ? target.role : target.name) : '';
+    lines.push(conceded + ' with ' + name + ' still on the stack' + detail + '.');
+  } else {
+    lines.push(conceded + (end.spells.length ? ' with ' + join(end.spells.map(s => s.name)) + ' still on the stack.' : ' during combat.'));
+  }
+  return lines.join(' ');
+}
+
+function supportingPlays(links, damage, seat, add) {
+  const boosts = new Map();
+  const laterCombat = (link, after) => damage.filter(e => e.turn === link.turn && e.stateId > after
+    && e.sourceCard?.instanceId === link.target.instanceId && dealtBy(e, seat) && hitsPlayer(e, 3 - seat)
+    && /^(First-strike damage|Combat damage|Damage)$/.test(e.step));
+  for (const link of links) {
+    const { kind, turn, source, target } = link;
+    if (kind === 'assistedDamage') {
+      const hits = laterCombat(link, link.stateId);
+      add(turn, 'As ' + source.name + ' resolved, ' + target.name + ' dealt ' + link.amount + ' damage to '
+        + link.victim.name + ', which died.' + (hits.length ? ' ' + target.name + ' then dealt ' + total(hits)
+          + ' combat damage to your opponent.' : ''));
+    }
+    if (kind === 'landBoost') {
+      const key = [turn, source.instanceId, target.instanceId].join('/');
+      if (!boosts.has(key)) boosts.set(key, new Map());
+      boosts.get(key).set(link.landId, link);
+    }
+    if (kind === 'millCast') {
+      const returned = links.find(l => l.kind === 'landReturn' && l.turn === link.millTurn && l.source.instanceId === source.instanceId);
+      add(link.millTurn, source.name + ' milled ' + target.name + (returned ? ' and returned ' + returned.target.name + ' to hand' : '') + '.');
+      add(turn, 'You cast ' + target.name + ' from your graveyard.', target.instanceId);
+    }
+  }
+  for (const group of boosts.values()) {
+    const items = [...group.values()];
+    const { source, target, turn, returned } = items[0];
+    const hits = laterCombat(items[0], Math.max(...items.map(l => l.stateId)));
+    const sum = key => items.reduce((n, l) => n + l[key], 0);
+    const lands = items.length === 1 ? 'one land' : items.length + ' lands';
+    const play = returned && items.length === 1
+      ? source.name + ' returned ' + returned + ' to hand. You played it that turn. '
+      : source.name + ' put ' + lands + ' onto the battlefield. ';
+    add(turn, play + target.name + ' got +'
+      + sum('power') + '/+' + sum('toughness') + ' from ' + (items.length === 1 ? 'that land' : 'those lands')
+      + (hits.length ? ' and dealt ' + total(hits) + ' combat damage to your opponent' : '') + '.');
+  }
+}
+
 function reviewHighlights(review, seat) {
   if (!seat || review.status !== 'complete') return [];
   const links = review.links || [];
   const damage = review.damageEvents || [];
   const moments = [];
-  const add = (turn, text) => moments.push({ turn, text });
+  const graveCasts = new Map();
+  const add = (turn, text, graveCastId) => {
+    const moment = { turn, text };
+    moments.push(moment);
+    if (graveCastId) graveCasts.set(graveCastId, moment);
+  };
   const casts = links.filter(l => l.kind === 'cast');
   for (const link of links) {
     const { turn, kind, source, target } = link;
@@ -62,6 +138,7 @@ function reviewHighlights(review, seat) {
       add(turn, 'You cast ' + link.face + (later ? ', then cast ' + source.name + ' on turn ' + later.turn : ' from ' + source.name) + '.');
     }
   }
+  supportingPlays(links, damage, seat, add);
   const creators = new Map();
   for (const link of links.filter(l => l.kind === 'token')) {
     const key = [link.source.instanceId, link.target.name, link.turn].join('/');
@@ -74,6 +151,12 @@ function reviewHighlights(review, seat) {
     const hits = damage.filter(e => ids.has(e.sourceCard?.instanceId) && dealtBy(e, seat) && hitsPlayer(e, 3 - seat));
     if (!hits.length) continue;
     const draws = links.filter(l => l.kind === 'draw' && l.source.instanceId === source.instanceId && l.turn === turn).length;
+    const cast = graveCasts.get(source.instanceId);
+    if (cast?.turn === turn && ids.size === 1 && !draws) {
+      const when = hits.every(e => e.turn === hits[0].turn) ? ' on turn ' + hits[0].turn : '';
+      cast.text += ' Its ' + target.name + ' token dealt ' + total(hits) + ' damage to your opponent' + when + '.';
+      continue;
+    }
     add(turn, source.name + (draws ? ' drew ' + draws + (draws === 1 ? ' card' : ' cards') + ' and' : '') +
       ' created ' + ids.size + ' ' + target.name + ' token' + (ids.size === 1 ? '' : 's') +
       ' that dealt ' + total(hits) + ' damage to your opponent.');
@@ -86,6 +169,8 @@ function reviewHighlights(review, seat) {
     const swing = before - after === biggest.amount ? ' Your life went from ' + before + ' to ' + after + '.' : '';
     add(biggest.turn, biggest.sourceCard.name + ' dealt ' + biggest.amount + ' damage to you.' + swing);
   }
+  const ending = combatConcession(review);
+  if (ending) add(review.turns, ending);
   return moments.sort((a, b) => a.turn - b.turn);
 }
 

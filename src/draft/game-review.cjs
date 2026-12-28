@@ -9,7 +9,7 @@ const { winningFinish, reviewHighlights } = require('./review-highlights.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 6;
+const CAPTURE_VERSION = 7;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -1549,6 +1549,7 @@ class GameReviewTracker extends EventEmitter {
     record.updatedAt = new Date().toISOString();
     record.maxTurn = Math.max(record.maxTurn, Number(state.turn?.number || 0));
     record.result = state.result || record.result;
+    if (state.complete && state.finalCombat) record.finalCombat = clone(state.finalCombat);
     const localPlayer = state.players?.find((player) => player.seatId === state.localSeatId);
     if (localPlayer?.mulligans !== null && localPlayer?.mulligans !== undefined) record.mulligans = localPlayer.mulligans;
 
@@ -1597,7 +1598,7 @@ class GameReviewTracker extends EventEmitter {
     for (const card of state.hand || []) record.drawnCards.set(cardKey(card), clone(card));
     for (const link of state.reviewEvents || []) {
       if (link.kind === 'land') record.landTurns.add(link.turn);
-      else record.links.set([link.turn, link.kind, link.source.instanceId, link.target.instanceId].join('/'), link);
+      else record.links.set([link.turn, link.kind, link.source.instanceId, link.target.instanceId, link.landId, link.victim?.instanceId].join('/'), link);
     }
 
     const localCards = [
@@ -1858,6 +1859,7 @@ class GameReviewTracker extends EventEmitter {
       combatChoices: [...record.combatChoices.values()].sort((left, right) => Number(left.turn || 0) - Number(right.turn || 0)),
       damageEvents: [...record.damageEvents.values()].sort((left, right) => Number(left.turn || 0) - Number(right.turn || 0)),
       links: [...record.links.values()],
+      finalCombat: record.finalCombat || null,
       observations: facts,
       suggestion: reviewSuggestion(record, stranded),
       disclaimer: 'One game can identify a hypothesis, not prove a deck change. Pick 42 never treats the win or loss alone as evidence.'

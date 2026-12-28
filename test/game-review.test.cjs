@@ -859,7 +859,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 6);
+  assert.equal(review.captureVersion, 7);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1342,4 +1342,67 @@ test('creature removal is separate from opponent damage and pre-curve waits are 
   const { contributions } = analyzePostGameReview(latest).postGame;
   assert.equal(contributions.mvp[0].name, 'Twins');
   assert.match(contributions.damage[1].detail, /10 to creatures/);
+});
+
+function supportReplay(edit = () => {}) {
+  const { catalog, states } = require('../fixtures/review-support.cjs');
+  const parser = new ArenaLogParser({ catalog });
+  const tracker = new GameReviewTracker();
+  tracker.arm({ deck: { total: 40, cards: Object.values(catalog), lands: [] } });
+  parser.on('state', snapshot => tracker.consume(snapshot));
+  const updates = structuredClone(states);
+  edit(updates);
+  for (const [i, update] of updates.entries()) {
+    parser.feed(JSON.stringify({ type: 'GREMessageType_GameStateMessage', systemSeatIds: [1],
+      gameStateMessage: { gameStateId: i + 1, ...update } }));
+  }
+  return analyzePostGameReview(tracker.snapshot().latest);
+}
+
+test('Temur support follows the actual graveyard cast, targeted damage and each land trigger without adding damage', () => {
+  const review = supportReplay(states => states.splice(9, 0, states[8]));
+  const text = review.postGame.highlights.map(h => h.text).join(' ');
+  assert.match(text, /Temporal Conqueror milled Boarding Action and returned Mountain/);
+  assert.match(text, /Common Goal.*Effigy dealt 4 damage to L'Rell.*died.*4 combat damage/);
+  assert.match(text, /cast Boarding Action from your graveyard.*Klingon Warrior token dealt 2 damage.*turn 16/);
+  assert.match(text, /Voyager.*2 lands.*Patrol got \+2\/\+2.*4 combat damage/);
+  assert.match(text, /Conqueror returned Mountain.*Patrol got \+1\/\+1.*3 combat damage/);
+  assert.equal(review.cardsPlayed.reduce((sum, card) => sum + (card.playerDamage || 0), 0), 13);
+  assert.equal(review.postGame.contributions.mvp[0].name, 'Planetary Patrol');
+});
+
+test('same-name copies, missing targets and unrelated triggers do not establish support', () => {
+  const { postGame } = supportReplay(states => {
+    states[4].annotations[0].details[0].valueInt32 = [24];
+    states[1].persistentAnnotations.pop();
+    states[7].persistentAnnotations = [];
+    states[12].annotations[0].details[0].valueInt32 = [23];
+  });
+  const text = postGame.highlights.map(h => h.text).join(' ');
+  assert.doesNotMatch(text, /Temporal Conqueror|Common Goal|Voyager|from your graveyard/);
+  assert.match(text, /Boarding Action created 1 Klingon Warrior token/);
+});
+
+test('concession preserves the public block and pending target without awarding damage or a lethal finish', () => {
+  const review = supportReplay();
+  const end = review.postGame.highlights.at(-1);
+  assert.equal(end.turn, 19);
+  assert.match(end.text, /3 creatures.*blocked with Klingon Warrior.*2 unblocked attackers had 4 total power/);
+  assert.match(end.text, /conceded at 5 life.*Captain's Tutelage still on the stack targeting your blocker/);
+  assert.doesNotMatch(end.text, /resolved|lethal|dealt|first strike|Red Alert/i);
+  assert.equal(review.postGame.turningPoint.detected, false);
+  assert.equal(review.damageEvents.some(e => e.turn === 19), false);
+});
+
+test('combat evidence clears on phase changes and respects missing targets, unknown power and other results', () => {
+  for (const edit of [
+    s => { s.at(-1).turnInfo = { turnNumber: 19, phase: 'Phase_Main2', activePlayer: 2 }; },
+    s => { s.at(-1).gameInfo.results[0].reason = 'ResultReason_Defeated'; },
+    s => { s.at(-2).gameObjects = []; }
+  ]) assert.equal(supportReplay(edit).finalCombat, null);
+  const review = supportReplay(s => {
+    s.at(-1).diffDeletedPersistentAnnotationIds = [3];
+    delete s.at(-2).gameObjects[1].power;
+  });
+  assert.doesNotMatch(review.postGame.highlights.at(-1).text, /total power|targeting/);
 });

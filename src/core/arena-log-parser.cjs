@@ -1,6 +1,7 @@
 'use strict';
 
 const { EventEmitter } = require('node:events');
+const { ReviewEvidence } = require('./review-evidence.cjs');
 const { JsonEntryStream } = require('./json-entry-stream.cjs');
 
 const ZONE_LABELS = {
@@ -98,6 +99,7 @@ class ArenaLogParser extends EventEmitter {
     this.handIdentities = new Map();
     this.tokenOrigins = new Map();
     this.abilityParents = new Map();
+    this.reviewEvidence = new ReviewEvidence();
     this.damageKeys = new Set();
     this.mulliganResponses = new Set();
     this.redraws = 0;
@@ -462,7 +464,8 @@ class ArenaLogParser extends EventEmitter {
 
   // Only keep compact links involving our own visible cards. Deleted stack
   // objects are still available until this batch has been interpreted.
-  #reviewAnnotations(annotations, persistent) {
+  #reviewAnnotations(annotations, update) {
+    const persistent = update.persistentAnnotations || [];
     const turn = this.state.turn.number;
     const own = (id) => {
       const obj = this.objects.get(id);
@@ -499,6 +502,16 @@ class ArenaLogParser extends EventEmitter {
         }
       }
     }
+    this.reviewEvidence.capture(update, this.state, {
+      own, origin,
+      zone: id => this.zones.get(id)?.type,
+      number: (a, key) => this.#annotationNumber(a, [key]),
+      category: a => this.#annotationString(a, ['category']),
+      parent: id => this.abilityParents.get(id),
+      card: id => this.#cardForObject(this.objects.get(id)),
+      battlefield: () => this.#cardsInZone('ZoneType_Battlefield'),
+      stack: () => this.#cardsInZone('ZoneType_Stack')
+    });
     for (const a of persistent) {
       if (![a.type].flat().includes('AnnotationType_AddAbility')) continue;
       const source = own(Number(a.affectorId));
@@ -518,7 +531,7 @@ class ArenaLogParser extends EventEmitter {
       this.objectRoots.set(originalId, this.#stableInstanceId(originalId));
       this.objectRoots.set(newId, this.#stableInstanceId(originalId));
     }
-    this.#reviewAnnotations(annotations, update.persistentAnnotations || []);
+    this.#reviewAnnotations(annotations, update);
     // Casts are announced by zone-transfer annotations. Emitting them as events
     // matters because a cast that is countered within one log batch never
     // appears in any stack snapshot — the annotation is the only trace.
@@ -563,6 +576,7 @@ class ArenaLogParser extends EventEmitter {
       if (identity !== null) this.damageKeys.add(eventKey);
       this.#addEvent({
         kind: 'damage',
+        stateId: update.gameStateId,
         annotationKey: identity !== null ? eventKey : null,
         step: this.state.turn.step,
         tokenCreator: this.tokenOrigins.get(sourceId) || null,
@@ -672,6 +686,8 @@ class ArenaLogParser extends EventEmitter {
       tapped: Boolean(object.isTapped || object.tapped),
       attackState: object.attackState || null,
       blockState: object.blockState || null,
+      ...(object.attackInfo && { attackTargetId: Number(object.attackInfo.targetId) }),
+      ...(object.blockInfo && { blockingIds: (object.blockInfo.attackerIds || []).map(Number) }),
       zoneId: object.zoneId || null
     };
   }

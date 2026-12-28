@@ -293,8 +293,9 @@ function renderReview() {
   byId('review-moments').hidden = !rows.length;
   const more = byId('review-more-moments');
   more.hidden = rows.length <= 6;
-  byId('review-moment-list').replaceChildren(...(more.hidden ? rows : rows.slice(0, 4)));
-  byId('review-moment-extra').replaceChildren(...(more.hidden ? [] : rows.slice(4)));
+  // Keep the ending visible even in a long game.
+  byId('review-moment-list').replaceChildren(...(more.hidden ? rows : rows.slice(-4)));
+  byId('review-moment-extra').replaceChildren(...(more.hidden ? [] : rows.slice(0, -4)));
   const variance = analysis.variance || {};
   const varianceLevel = String(variance.level || 'LOW').toLowerCase();
   setText('review-variance-title', variance.headline || 'Collecting mana evidence');
