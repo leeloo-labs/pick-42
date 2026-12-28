@@ -89,7 +89,9 @@ function previewCard(card, land = false) {
 
   const reasons = byId('preview-card-reasons');
   reasons.replaceChildren();
-  for (const reason of (card.reasons || []).slice(0, 3)) reasons.append(element('span', '', reason));
+  for (const reason of card.reasons || []) {
+    if (!reason.endsWith(' blended data')) reasons.append(element('span', '', reason));
+  }
 
   const image = byId('preview-card-image');
   const fallback = byId('preview-card-fallback');
@@ -263,7 +265,7 @@ function renderDeckBuilder() {
 
   setText('deck-name', build.name);
   setText('deck-label', build.label);
-  setText('deck-description', build.description);
+  setText('deck-description', build.gamePlan || build.description);
   setText('deck-score', build.score === null ? '—' : build.score.toFixed(1));
   setText('deck-evidence', build.evidence?.label || '');
   const constructionNotes = byId('deck-construction-notes');
@@ -335,7 +337,7 @@ function renderDeckBuilder() {
   const cuts = byId('deck-cuts');
   cuts.replaceChildren();
   if (!build.cuts.length) cuts.append(element('span', 'pool-empty', 'No additional on-color cards.'));
-  for (const card of build.cuts.slice(0, 10)) {
+  for (const card of build.cuts) {
     const displayCut = enrichedCard(card);
     const row = element('div', 'cut-row');
     row.title = (card.reasons || []).join('\n');

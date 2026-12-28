@@ -642,8 +642,7 @@ button { color: inherit; }
 .preview-card-type span { flex: 0 0 auto; font-size: 9px; font-weight: 850; letter-spacing: .06em; }
 .preview-card-rules { min-height: 139px; padding: 11px 10px 8px; background: rgba(242,236,222,.86); color: #1b1716; }
 .preview-card-rules > p { margin: 0; font-family: Georgia, serif; font-size: 12px; line-height: 1.42; white-space: pre-line; }
-.preview-card-reasons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 9px; }
-.preview-card-reasons span { padding: 3px 5px; border: 1px solid rgba(20,17,15,.15); border-radius: 99px; color: rgba(20,17,15,.72); background: rgba(255,255,255,.28); font-family: ui-sans-serif, sans-serif; font-size: 8px; font-weight: 760; }
+.preview-card-reasons:not(:empty) { display: grid; gap: 4px; margin: 9px 2px 0; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .preview-card-footer { display: flex; min-height: 31px; align-items: center; justify-content: space-between; padding: 0 9px; border-top: 1px solid rgba(255,255,255,.09); color: rgba(255,255,255,.62); background: rgba(8,7,10,.5); }
 .preview-card-footer span { font-size: 9px; font-weight: 850; letter-spacing: .07em; }
 .preview-card-footer strong { padding: 3px 6px; border: 1px solid rgba(255,255,255,.13); border-radius: 5px; color: white; font-family: Georgia, serif; font-size: 13px; background: rgba(0,0,0,.3); }

@@ -2,6 +2,7 @@
 
 const { buildArchetypeContext, trophyCopies } = require('./archetype-corpus.cjs');
 const { normalizeCardName } = require('./csv.cjs');
+const { planRoles, planCounts, supportsSpells, describePlan, planFit } = require('./deck-plan.cjs');
 const {
   analyzeCardRole,
   analyzePoolSynergy,
@@ -76,16 +77,17 @@ function canPlay(card, colors) {
 function cardRoles(card) {
   const rulesText = String(card.rulesText || '');
   const role = analyzeCardRole(card);
-  const makesBody = /\bamass\b|\bcreate\b[^.]*\bcreature token\b/i.test(rulesText);
+  const makesBody = /\bamass\b|\bcreate\b[^.]*\bcreature tokens?\b/i.test(rulesText);
   const sacrificeRemoval = /target opponent sacrifices a creature/i.test(rulesText);
+  const bounce = /return target (?:nonland permanent|creature)\b[^.]*to (?:its|their) owner['’]s hand/i.test(rulesText);
   return {
     creature: isCreature(card),
     makesBody,
-    interaction: Boolean(role.kind) || sacrificeRemoval,
+    interaction: Boolean(role.kind) || sacrificeRemoval || bounce,
     premiumRemoval: role.kind === 'premium-removal',
     equipment: /\bEquipment\b/i.test(String(card.typeLine || '')),
     cardAdvantage: /\bdraw (?:a|one|two|three|\d+) cards?\b|return up to one target creature card from your graveyard to your hand/i.test(rulesText),
-    combatTrick: /until end of turn/i.test(rulesText) && !Boolean(role.kind),
+    combatTrick: /\bInstant\b/i.test(card.typeLine) && /target creature[^.]*(?:gets? [+-]\d+\/|gains? (?:first strike|double strike|trample|indestructible))[^.]*until end of turn/i.test(rulesText) && !role.kind,
     ferociousPayoff: draftThemeTags(card).includes('Ferocious'),
     ferociousEnabler: ferociousEnablerWeight(card) > 0
   };
@@ -103,7 +105,7 @@ function splashBurden(card, archetype) {
   return burden;
 }
 
-function scorePoolCards({ cards, seventeenLands, untapped, archetype }) {
+function scorePoolCards({ cards, seventeenLands, untapped, archetype, setCode }) {
   const eligible = cards.filter((card) => !isLand(card) && canPlay(card, archetype.colors));
   const sourceScores = scoreDraftPack({
     cards: eligible,
@@ -117,14 +119,15 @@ function scorePoolCards({ cards, seventeenLands, untapped, archetype }) {
 
   return eligible.map((card, poolIndex) => {
     const source = byIndex.get(poolIndex);
-    const roles = cardRoles(card);
+    const value = manaValue(card.manaCost);
+    const roles = { ...cardRoles(card), ...planRoles({ ...card, manaValue: value }, setCode, face => canPlay(face, archetype.colors)) };
     const sourceValue = source?.dataScore ?? 32;
     const roleValue = (source?.adjustments?.interaction || 0) + (source?.adjustments?.impact || 0);
     const burden = splashBurden(card, archetype);
     return {
       ...card,
       poolIndex,
-      manaValue: manaValue(card.manaCost),
+      manaValue: value,
       roles,
       sourceValue: source?.dataScore ?? null,
       deckValue: sourceValue + roleValue - burden,
@@ -134,6 +137,7 @@ function scorePoolCards({ cards, seventeenLands, untapped, archetype }) {
       reasons: [
         source?.dataScore == null ? 'No usable source rating' : `${rounded(sourceValue)} blended data`,
         roles.premiumRemoval ? 'Premium removal' : null,
+        roles.graveyardDamage ? 'Variable damage to a creature' : null,
         burden ? `−${rounded(burden)} splash burden` : null
       ].filter(Boolean)
     };
@@ -187,7 +191,7 @@ function constructionPlan(card, selected, context, profile = curveProfile(select
   return { duplicate, curve, trophies, score: copyScore + curve.score };
 }
 
-function marginalValue(card, selected, archetype, context, profile, counts) {
+function marginalValue(card, selected, archetype, context, profile, counts, plan, creatureTarget) {
   const desiredCurve = { '1': 2, '2': 5, '3': 4, '4': 2, '5+': 2 };
   let value = card.deckValue;
 
@@ -195,7 +199,7 @@ function marginalValue(card, selected, archetype, context, profile, counts) {
     const bucket = curveBucket(card);
     const need = desiredCurve[bucket] - counts.curve[bucket];
     value += need > 0 ? Math.min(4, need * 1.2) : Math.max(-4, need * 1.5);
-    if (counts.creatures < 14) value += 2.5;
+    if (counts.creatures < creatureTarget) value += 2.5;
   }
   if (card.roles.makesBody && counts.bodies < 14) value += 2.5;
   if (card.roles.interaction) value += counts.interaction < 6 ? 1.5 : Math.max(-5, (7 - counts.interaction) * 1.5);
@@ -207,32 +211,53 @@ function marginalValue(card, selected, archetype, context, profile, counts) {
 
   value += constructionPlan(card, selected, context, profile).score;
   value += analyzePoolSynergy(card, selected).score;
+  value += planFit(card, plan).score;
   if (archetype.splashColors.length && card.splashBurden) value -= card.splashBurden * 0.5;
   return value;
 }
 
-function selectSpells(scoredCards, archetype, context, target = 23) {
+function evaluateDeck(deck, context) {
+  const values = deck.map((card, index) => {
+    const rest = deck.filter((_, other) => other !== index);
+    const synergy = analyzePoolSynergy(card, rest);
+    const fit = planFit(card, planCounts(rest));
+    const value = card.deckValue + synergy.score + fit.score + constructionPlan(card, deck.slice(0, index), context).score;
+    return { card, value, unsupported: synergy.hardMissing || fit.score < 0 };
+  });
+  return { values, total: values.reduce((sum, entry) => sum + entry.value, 0) };
+}
+
+function assembleSpells(scoredCards, archetype, context, target, spells) {
   const selected = [];
   const available = [...scoredCards];
   const eligibleCreatureCount = available.filter((card) => card.roles.creature).length;
-  const creatureTarget = Math.min(14, eligibleCreatureCount);
+  const creatureTarget = Math.min(spells ? 10 : 14, eligibleCreatureCount);
 
   // The pool is fixed for one sort. Score each candidate once per pass,
   // preserving the tie-breaks and the order used by the swap search.
   const orderByValue = (cards) => {
     const counts = selectionCounts(selected);
     const profile = curveProfile(selected);
-    const scores = new Map(cards.map(card => [card, marginalValue(card, selected, archetype, context, profile, counts)]));
+    const plan = planCounts(selected);
+    const scores = new Map(cards.map(card => [card, marginalValue(card, selected, archetype, context, profile, counts, plan, creatureTarget)]));
     cards.sort((a, b) => scores.get(b) - scores.get(a) || a.poolIndex - b.poolIndex);
   };
-  while (selected.filter((card) => card.roles.creature).length < creatureTarget && available.length) {
-    const creatures = available.filter((card) => card.roles.creature);
-    if (!creatures.length) break;
-    orderByValue(creatures);
-    const chosen = creatures[0];
-    selected.push(chosen);
-    available.splice(available.indexOf(chosen), 1);
+  function reserve(role, minimum) {
+    while (selected.filter(card => card.roles[role]).length < minimum && selected.length < target) {
+      const options = available.filter(card => card.roles[role]);
+      if (!options.length) break;
+      orderByValue(options);
+      selected.push(options[0]);
+      available.splice(available.indexOf(options[0]), 1);
+    }
   }
+  // Seed a competing shell with real spells so its creatures have actual
+  // support during selection. It must still beat the ordinary build below.
+  if (spells) {
+    reserve('spell', 8);
+    reserve('spellPayoff', 2);
+  }
+  reserve('creature', creatureTarget);
 
   while (selected.length < target && available.length) {
     orderByValue(available);
@@ -240,26 +265,36 @@ function selectSpells(scoredCards, archetype, context, target = 23) {
   }
 
   // Recheck against the actual deck: support in a cut card cannot enable a
-  // payoff. Repair unsupported cards and costly repeats with a
-  // bounded swap pass, accepting only improvements to the whole deck.
-  const quality = (deck) => deck.reduce((sum, card, index) => sum + card.deckValue
-    + analyzePoolSynergy(card, deck.filter((_, other) => other !== index)).score
-    + constructionPlan(card, deck.slice(0, index), context).score, 0);
+  // payoff. Revisit payoffs that may have gained support after the
+  // creature slots filled, as well as unsupported cards and costly repeats.
   for (let pass = 0; pass < 4 && available.length; pass += 1) {
-    const before = quality(selected);
+    const before = evaluateDeck(selected, context);
     let best = null;
+    const support = planCounts(selected);
+    const reconsider = new Set(available.filter(c =>
+      (c.roles.spellPayoff || c.roles.bigSpellPayoff || c.roles.graveyardDamage || c.roles.temporaryTheft)
+      && planFit(c, support).score >= 0));
+    // Keep the extra search small for Sealed, which evaluates ten pairs.
+    const fringe = new Set();
+    if (reconsider.size) {
+      const values = [...before.values].sort((a, b) => a.value - b.value);
+      for (const creature of [true, false]) {
+        for (const entry of values.filter(v => v.card.roles.creature === creature).slice(0, 2)) fringe.add(entry.card);
+      }
+    }
     for (let index = 0; index < selected.length; index += 1) {
       const card = selected[index];
       const rest = selected.filter((_, other) => other !== index);
-      const unsupported = analyzePoolSynergy(card, rest).hardMissing;
+      const unsupported = before.values[index].unsupported;
       const costlyRepeat = duplicateAdjustment(card, rest, { kind: card.roles.premiumRemoval ? 'premium-removal' : null }).score <= -12;
-      if (!unsupported && !costlyRepeat) continue;
+      if (!unsupported && !costlyRepeat && !fringe.has(card)) continue;
       for (let replacement = 0; replacement < available.length; replacement += 1) {
         const candidate = available[replacement];
+        if (!unsupported && !costlyRepeat && !reconsider.has(candidate)) continue;
         if (card.roles.creature && !candidate.roles.creature && selectionCounts(rest).creatures < creatureTarget) continue;
         const next = [...selected];
         next[index] = candidate;
-        const gain = quality(next) - before;
+        const gain = evaluateDeck(next, context).total - before.total;
         if (gain > 0.01 && (!best || gain > best.gain)) best = { index, replacement, gain };
       }
     }
@@ -269,19 +304,30 @@ function selectSpells(scoredCards, archetype, context, target = 23) {
   return { selected, available };
 }
 
+function selectSpells(scoredCards, archetype, context, target) {
+  const normal = assembleSpells(scoredCards, archetype, context, target, false);
+  if (scoredCards.length <= target || !supportsSpells(planCounts(scoredCards))) return normal;
+  const spells = assembleSpells(scoredCards, archetype, context, target, true);
+  const counts = selectionCounts(spells.selected);
+  if (!supportsSpells(planCounts(spells.selected)) || counts.bodies < 11 || counts.interaction < 4) return normal;
+  return evaluateDeck(spells.selected, context).total > evaluateDeck(normal.selected, context).total ? spells : normal;
+}
+
 function constructionEvidence(card, deck, context, index = -1) {
   const rest = deck.filter((_, other) => other !== index);
   const synergy = analyzePoolSynergy(card, rest);
+  const fit = planFit(card, planCounts(rest));
   const plan = constructionPlan(card, index < 0 ? deck : deck.slice(0, index), context);
   const { duplicate, curve, trophies } = plan;
   const legend = /\bLegendary\b/i.test(card.typeLine || '');
   const detail = [
+    ...fit.reasons.map(reason => `${reason.score} · ${reason.detail}`),
     duplicate.detail ? `${duplicate.score} · ${duplicate.detail}` : null,
     curve.score ? `${curve.score} · ${curve.detail}` : null,
     trophies ? `${trophies.score} · ${trophies.detail}` : null,
     ...synergy.reasons.map((reason) => `${rounded(reason.score)} · ${reason.detail.replace(/in pool/g, 'in deck')}`)
   ].filter(Boolean);
-  return { ...card, construction: { adjustment: plan.score, synergy: synergy.score, hardMissing: synergy.hardMissing, legend: legend ? duplicate.score : 0 }, reasons: [...detail, ...card.reasons] };
+  return { ...card, construction: { adjustment: plan.score + fit.score, plan: fit.score, synergy: synergy.score, hardMissing: synergy.hardMissing, legend: legend ? duplicate.score : 0 }, reasons: [...detail, ...card.reasons] };
 }
 
 function groupedCards(cards) {
@@ -364,8 +410,17 @@ function allocateLands(selected, draftedLands, archetype, landCount) {
   // hand is missing.
   const wantsFetcher = !duals.length || archetype.splashColors.length > 0;
   const fetchers = wantsFetcher ? draftedLands.filter(isBasicFetchLand).slice(0, 1) : [];
+  // Accept one tapped, choose-on-entry source for recovering
+  // Adventure cards only with multiple targets and few other tapped lands.
+  const targetsInDeck = selected.filter(card => card.roles?.adventure).length;
+  const recovery = targetsInDeck >= 3 && duals.length + fetchers.length < 2
+    ? draftedLands.find(card => /choose a color/i.test(card.rulesText)
+      && /add one mana of the chosen color/i.test(card.rulesText)
+      && /return target card that has an Adventure from your graveyard to your hand/i.test(card.rulesText))
+    : null;
   const nonbasics = [...duals, ...fetchers];
-  const effectiveColors = (land) => (isBasicFetchLand(land) ? archetype.colors : landColors(land));
+  if (recovery) nonbasics.push(recovery);
+  const effectiveColors = (land) => (isBasicFetchLand(land) || land === recovery ? archetype.colors : landColors(land));
   const basicSlots = landCount - nonbasics.length;
   const demand = colorDemand(selected, archetype);
   const nonbasicSources = Object.fromEntries(archetype.colors.map((color) => [color, nonbasics.filter((land) => effectiveColors(land).includes(color)).length]));
@@ -395,7 +450,10 @@ function allocateLands(selected, draftedLands, archetype, landCount) {
 
   const lands = [
     ...archetype.colors.filter((color) => basics[color] > 0).map((color) => ({ name: COLOR_NAMES[color], quantity: basics[color], colors: [color], basic: true })),
-    ...groupedCards(nonbasics).map((land) => ({ ...land, colors: effectiveColors(land), basic: false }))
+    ...groupedCards(nonbasics.map(land => ({
+      ...land, colors: effectiveColors(land), basic: false,
+      ...(land === recovery ? { reasons: [targetsInDeck + ' Adventure cards to recover', 'Enters tapped · one color chosen on entry'] } : {})
+    })))
   ];
   const sources = Object.fromEntries(archetype.colors.map((color) => [color, basics[color] + nonbasicSources[color]]));
   const warnings = archetype.colors
@@ -415,7 +473,7 @@ function buildOne({ pool, seventeenLands, untapped, archetype, archetypeCorpus, 
     pool, corpus: archetypeCorpus, setCode, format, requiredColors: archetype.baseColors || archetype.colors
   }) : null;
   const draftedLands = pool.filter((card) => isLand(card) && !isBasicLand(card));
-  const scoredCards = scorePoolCards({ cards: pool, seventeenLands, untapped, archetype });
+  const scoredCards = scorePoolCards({ cards: pool, seventeenLands, untapped, archetype, setCode });
   const initial = selectSpells(scoredCards, archetype, context, 23);
   let landCount = lowCurveLandCount(initial.selected);
   let selection = initial;
@@ -449,6 +507,7 @@ function buildOne({ pool, seventeenLands, untapped, archetype, archetypeCorpus, 
 
   return {
     ...archetype,
+    gamePlan: complete ? describePlan(planCounts(selected)) : null,
     available: complete,
     shortage: Math.max(0, 40 - selected.length - landCount),
     evidence,

@@ -846,6 +846,9 @@ function analyzeCardRole(card) {
   }
   if (Number.isFinite(damage) && damage >= 3) return { score: 1.5, kind: 'damage-removal', detail: 'efficient interaction' };
   if (damage === 2) return { score: 1, kind: 'damage-removal', detail: '2 damage to a creature' };
+  if (/\bdeals? X damage to (?:target creature|any target)\b/i.test(text)) {
+    return { score: 1, kind: 'damage-removal', detail: 'variable damage to a creature' };
+  }
   if (/\bcounter target (?:noncreature |creature )?spell\b/i.test(text)) {
     return { score: 1, kind: 'counterspell', detail: 'can counter a spell' };
   }
