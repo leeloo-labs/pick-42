@@ -456,3 +456,33 @@ test('a manual Pick Two loss changes the live verdict without adding evidence, a
   assert.doesNotMatch(ended.latest.postGame.verdict.action, /next loss|another game|run it back/i);
   assert.doesNotMatch(setLosses(0).latest.postGame.verdict.action, /next loss/);
 });
+
+test('the historical refresh rebuilds matching games together and preserves incomplete or unrelated reviews', () => {
+  const { card, zone, turn, catalog } = require('../fixtures/review-support.cjs');
+  const game = (matchId, draftId = 'temur') => ({
+    id: matchId + ':1', matchId, gameNumber: 1, status: 'complete', draftId, format: 'Pick Two Draft',
+    captureVersion: 8, completedAt: '2026-12-28T10:00:00Z', won: false, turns: 2,
+    deck: { name: 'Temur', total: 40, cards: [], lands: [] }
+  });
+  const original = [game('last'), game('first'), game('partial'), game('other', 'older')];
+  const log = ['other', 'unrecorded', 'first', 'partial', 'last'].flatMap(matchID => [
+    { gameInfo: { matchID, gameNumber: 1 }, turnInfo: turn(1),
+      players: [{ systemSeatNumber: 1, lifeTotal: 20 }, { systemSeatNumber: 2, lifeTotal: 20 }],
+      gameObjects: [card(21, 103, 12)], zones: [zone(12, 21)] },
+    { gameInfo: { matchID, gameNumber: 1, stage: 'GameStage_GameOver', results: [{ winningTeamId: 2 }] },
+      turnInfo: turn(matchID === 'partial' ? 1 : 2) }
+  ]).map(gameStateMessage => JSON.stringify({ type: 'GREMessageType_GameStateMessage', systemSeatIds: [1], gameStateMessage })).join('\n');
+  const writes = [];
+  const { companion } = session(undefined, { catalog, readLogText: () => log,
+    reviews: { read: () => original, write: data => writes.push(data) } });
+  companion.hydrate();
+  writes.length = 0;
+  companion.beginLogSession();
+  companion.completeLogScan({ snapshot: true });
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].reviews.map(r => [r.matchId, r.captureVersion]), [
+    ['last', 9], ['first', 9], ['partial', 8], ['other', 8]
+  ]);
+  assert.deepEqual(writes[0].reviews.map(r => r.completedAt), original.map(r => r.completedAt));
+  assert.equal(companion.viewModel().review.armed, false);
+});

@@ -1182,6 +1182,10 @@ button { color: inherit; }
 .review-contribution-card .review-impact-list { grid-template-columns: 1fr; }
 .review-contribution-card.mvp { border-color: rgba(46,122,77,.2); }
 .review-contribution-card.lvp { border-color: rgba(166,68,58,.16); }
+.review-event-recap { list-style: none; padding: 0; margin: 10px 0 0; }
+.review-event-recap li { display: grid; grid-template-columns: minmax(120px, auto) 1fr; gap: 12px; padding: 7px 0; font-size: 12px; line-height: 1.5; }
+.review-event-recap li + li { border-top: 1px solid var(--line); }
+.review-event-recap strong { color: var(--violet); font-variant-numeric: tabular-nums; }
 .review-verdict-card { border-width: 1.5px; }
 .review-verdict-card.positive { border-color: rgba(46,122,77,.32); background: linear-gradient(145deg, rgba(250,248,245,.84), rgba(225,239,229,.72)); }
 .review-verdict-card.retry { border-color: rgba(38,121,131,.3); background: linear-gradient(145deg, rgba(250,248,245,.84), rgba(222,237,239,.72)); }

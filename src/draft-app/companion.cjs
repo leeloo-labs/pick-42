@@ -376,36 +376,41 @@ function createDraftCompanion({
     };
   }
 
-  function rebuildLatestLegacyReview() {
+  function rebuildLatestLegacyEvent() {
     const stored = reviewTracker.snapshot().reviews || [];
     const candidates = stored.filter(review => Number(review.captureVersion || 0) < CAPTURE_VERSION && review.matchId && review.deck?.total >= 35);
     if (!candidates.length) return false;
     const logText = readLogText();
     if (!logText) return false;
-    const legacy = candidates.find(review => logText.includes(review.matchId));
-    if (!legacy) return false;
+    const latest = candidates.find(review => logText.includes(review.matchId));
+    if (!latest) return false;
+    // Refresh the event in one pass so its recap doesn't mix old and new
+    // mana counts. Never import an unrecorded match from the historical scan.
+    const event = candidates.filter(r => r === latest || (latest.draftId && r.draftId === latest.draftId));
+    const contexts = new Map(event.map(r => [r.id, {
+      draftId: r.draftId, setCode: r.setCode, format: r.format,
+      deck: replayDeck(r, stored), sourceEvidence: r.sourceEvidence
+    }]));
     const replayParser = new ArenaLogParser({ catalog, maxEvents: 240 });
-    const replayTracker = new GameReviewTracker({ maxReviews: 1 });
-    const context = {
-      draftId: legacy.draftId,
-      setCode: legacy.setCode,
-      format: legacy.format,
-      deck: replayDeck(legacy, stored),
-      sourceEvidence: legacy.sourceEvidence
-    };
-    replayTracker.arm(context);
-    replayParser.on('state', (state) => {
-      if (state.matchId === legacy.matchId && state.gameNumber === legacy.gameNumber) replayTracker.consume(state, context);
+    const replayTracker = new GameReviewTracker({ maxReviews: event.length });
+    replayTracker.arm();
+    replayParser.on('state', state => {
+      const context = contexts.get(`${state.matchId}:${state.gameNumber}`);
+      if (context) replayTracker.consume(state, context);
     });
     try {
       replayParser.feed(logText);
     } catch {
       return false;
     }
-    const rebuilt = replayTracker.snapshot().reviews.find((review) => review.id === legacy.id);
-    if (!rebuilt || rebuilt.won !== legacy.won || rebuilt.turns < legacy.turns ||
-        rebuilt.cardsSeenCount < legacy.cardsSeenCount || !rebuilt.openingHand?.length) return false;
-    const next = replaceRebuiltReviewInPlace(stored, legacy, rebuilt);
+    let next = stored;
+    for (const rebuilt of replayTracker.snapshot().reviews) {
+      const legacy = event.find(r => r.id === rebuilt.id);
+      if (!legacy || rebuilt.won !== legacy.won || rebuilt.turns < legacy.turns ||
+          rebuilt.cardsSeenCount < legacy.cardsSeenCount || !rebuilt.openingHand?.length) continue;
+      next = replaceRebuiltReviewInPlace(next, legacy, rebuilt);
+    }
+    if (next === stored) return false;
     reviewTracker.hydrate(next);
     persistReviews();
     return true;
@@ -851,7 +856,7 @@ function createDraftCompanion({
       selectedBuildDraftId = draftState.draftId;
       settings.write({ selectedBuildDraftId });
     }
-    rebuildLatestLegacyReview();
+    rebuildLatestLegacyEvent();
     matchParser.reset();
     reviewMatchDecisions.clear();
     if (snapshot) { reviewTracker.disarm(); return; }

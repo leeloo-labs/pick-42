@@ -91,6 +91,24 @@ class ReviewEvidence {
       const move = category(a);
       for (const id of (a.affectedIds || []).map(Number)) {
         const previous = priorIds.get(id);
+        // Only the local hand and public lands supply mana evidence. A
+        // transfer into hand isn't necessarily a draw (e.g. recursion).
+        if (to === 'ZoneType_Hand' && own(id)) {
+          state.reviewEvents.push({ kind: 'handEntry', turn, id, from, move });
+        }
+        if (to === 'ZoneType_Battlefield' && /\bLand\b/.test(card(id)?.typeLine)) {
+          state.reviewEvents.push({ kind: 'landEntry', turn, id, from, move });
+        }
+        if (move === 'Return' && from === 'ZoneType_Battlefield' && to === 'ZoneType_Hand' && previous) {
+          // Identify the public permanent before it leaves, never the new
+          // object in the opponent's hand.
+          const victim = state.battlefield.find(c => c.instanceId === previous);
+          const spell = Number(a.affectorId);
+          if (creature(victim) && victim.controllerSeatId === 3 - seat && victim.ownerSeatId === 3 - seat
+              && victim.objectType === 'GameObjectType_Card' && resolvedTargets(spell).includes(previous)) {
+            record('bounce', origin(spell), victim);
+          }
+        }
         if (move === 'SBA_Damage' && from === 'ZoneType_Battlefield' && to === 'ZoneType_Graveyard' && previous) deaths.add(previous);
         if (from === 'ZoneType_Battlefield' && previous &&
             ((move === 'Destroy' && to === 'ZoneType_Graveyard') || (move === 'Exile' && to === 'ZoneType_Exile'))) {
@@ -127,7 +145,27 @@ class ReviewEvidence {
         }
         if (move === 'PlayLand' && from === 'ZoneType_Hand' && to === 'ZoneType_Battlefield') {
           const returned = this.returnedLands.get(previous);
-          if (returned?.turn === turn) this.lands.set(id, returned);
+          if (returned?.turn === turn) {
+            this.lands.set(id, returned);
+            record('recoveredPlay', returned.source, target, { handId: previous });
+          }
+        }
+      }
+    }
+
+    // Both public creatures must exchange damage and die in this combat
+    // update. A block or a trip to the graveyard alone isn't a trade.
+    if (deaths.size >= 2 && state.turn.phase === 'Combat') {
+      const hits = annotations.filter(a => has(a, 'DamageDealt') && number(a, 'damage') > 0);
+      for (const hit of hits) {
+        const source = state.battlefield.find(c => c.instanceId === Number(hit.affectorId));
+        if (!creature(source) || source.controllerSeatId !== seat || !deaths.has(source.instanceId)) continue;
+        for (const id of hit.affectedIds || []) {
+          const victim = state.battlefield.find(c => c.instanceId === Number(id));
+          if (!creature(victim) || victim.controllerSeatId !== 3 - seat || !deaths.has(victim.instanceId)) continue;
+          if (hits.some(h => Number(h.affectorId) === victim.instanceId && h.affectedIds?.includes(source.instanceId))) {
+            record('trade', source, victim);
+          }
         }
       }
     }

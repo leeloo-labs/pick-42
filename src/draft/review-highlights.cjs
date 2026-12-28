@@ -81,6 +81,11 @@ function supportingPlays(links, damage, seat, add) {
     && /^(First-strike damage|Combat damage|Damage)$/.test(e.step));
   for (const link of links) {
     const { kind, turn, source, target } = link;
+    if (kind === 'recoveredPlay' && !links.some(l => l.kind === 'landBoost' && l.landId === target.instanceId)) {
+      add(turn, source.name + ' returned ' + target.name + ' from your graveyard. You played it that turn.');
+    }
+    if (kind === 'bounce') add(turn, source.name + ' returned ' + target.name + ' to your opponent’s hand.');
+    if (kind === 'trade') add(turn, source.name + ' and ' + target.name + ' dealt damage to each other and both died.');
     if (kind === 'assistedDamage') {
       const hits = laterCombat(link, link.stateId);
       add(turn, 'As ' + source.name + ' resolved, ' + target.name + ' dealt ' + link.amount + ' damage to '

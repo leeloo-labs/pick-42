@@ -346,7 +346,8 @@ function renderReview() {
   }
 
   renderReviewImpactList('review-mvp-list', contributions.mvp, contributions.mvpEmpty || 'No evidence-backed MVP yet.');
-  const otherDamage = (contributions.damage || []).slice(contributions.mvp?.length || 0);
+  const featured = new Set((contributions.mvp || []).map(row => row.name));
+  const otherDamage = (contributions.damage || []).filter(row => !featured.has(row.name));
   byId('review-other-damage').hidden = !otherDamage.length;
   renderReviewImpactList('review-damage-list', otherDamage, '');
   renderReviewImpactList('review-lvp-list', contributions.lvp, contributions.lvpEmpty || 'No evidence-backed LVP.');
@@ -362,13 +363,23 @@ function renderReview() {
     : (verdict.scope === 'series'
       ? `${series.games} GAMES · ${series.record} · SAME DECK VERSION`
       : (recording && series.games ? `GAME IN PROGRESS · ${series.games} PRIOR MATCHING GAME${series.games === 1 ? '' : 'S'}` : '1 GAME · CURRENT DECK VERSION')));
-  setText('review-verdict-summary', verdict.summary || 'Waiting for enough evidence.');
+  const recap = byId('review-event-recap');
+  recap.hidden = !verdict.recap?.length;
+  recap.replaceChildren(...(verdict.recap || []).map(game => {
+    const item = element('li');
+    const duration = game.turns ? ` · ${game.turns} turns` : '';
+    item.append(element('strong', '', `G${game.number} · ${game.result}${duration}`), element('span', '', game.note));
+    return item;
+  }));
+  byId('review-verdict-summary').hidden = verdict.scope === 'event' && !verdict.summary;
+  setText('review-verdict-summary', verdict.summary ?? 'Waiting for enough evidence.');
   const verdictDeviation = byId('review-verdict-deviation');
   verdictDeviation.hidden = !verdict.deviation;
   if (verdict.deviation) {
     setText('review-verdict-deviation', `Played with changes to the modeled ${verdict.deviation.modeledName} build: ${verdict.deviation.phrase}`);
   }
-  setText('review-verdict-action', verdict.action || 'Keep playing.');
+  byId('review-verdict-action').hidden = verdict.scope === 'event' && !verdict.action;
+  setText('review-verdict-action', verdict.action ?? 'Keep playing.');
   byId('review-disclaimer').replaceChildren(
     iconElement('shield-check'),
     element('span', '', 'Pick 42 reports observable evidence and does not assign causal credit from one game.')

@@ -9,7 +9,7 @@ const { winningFinish, reviewHighlights } = require('./review-highlights.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 8;
+const CAPTURE_VERSION = 9;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -42,11 +42,32 @@ function hasConditionalCostReduction(card) {
   return /\bcosts?\b[^.\n]{0,80}\bless to cast\b/i.test(String(card?.rulesText || ''));
 }
 
-function castableByManaBase(card, sources = {}) {
-  if (!card || isLand(card)) return false;
+// Match each colored pip to a distinct source. Reassign flexible sources
+// when a later pip has fewer options. Deck estimates have only color totals,
+// while a recorded board identifies each individual dual land.
+function missingPips(card, sources, lands) {
   const profile = manaProfile(card);
-  if (!profile.fixedColors.every((color) => Number(sources[color] || 0) >= Number(profile.fixedPips[color] || 1))) return false;
-  return profile.hybridGroups.every((group) => group.some((color) => Number(sources[color] || 0) > 0));
+  const costs = profile.fixedColors.flatMap(color => Array(profile.fixedPips[color]).fill([color]))
+    .concat(profile.hybridGroups);
+  const options = lands ? lands.map(cardColors)
+    : COLORS.flatMap(color => Array.from({ length: Math.min(costs.length, Number(sources[color]) || 0) }, () => [color]));
+  const paid = new Map();
+  function assign(pip, visited) {
+    for (const [index, colors] of options.entries()) {
+      if (visited.has(index) || !colors.some(color => pip.includes(color))) continue;
+      visited.add(index);
+      if (!paid.has(index) || assign(paid.get(index), visited)) {
+        paid.set(index, pip);
+        return true;
+      }
+    }
+    return false;
+  }
+  return [...new Set(costs.filter(pip => !assign(pip, new Set())).flat())];
+}
+
+function castableByManaBase(card, sources = {}) {
+  return Boolean(card && !isLand(card) && !missingPips(card, sources).length);
 }
 
 function sourceCounts(lands) {
@@ -63,13 +84,9 @@ function castingProblem(card, lands, sources) {
   if (lands.length < value && hasConditionalCostReduction(card)) return null;
   if (lands.length < value) return { kind: 'curve', missingColors: [], manaValue: value };
 
-  const profile = manaProfile(card);
-  const missingColors = profile.fixedColors.filter((color) => (sources[color] || 0) < (profile.fixedPips[color] || 0));
-  for (const group of profile.hybridGroups) {
-    if (!group.some((color) => (sources[color] || 0) > 0)) missingColors.push(...group);
-  }
+  const missingColors = missingPips(card, sources, lands);
   return missingColors.length
-    ? { kind: 'color', missingColors: [...new Set(missingColors)], manaValue: value }
+    ? { kind: 'color', missingColors, manaValue: value }
     : null;
 }
 
@@ -263,6 +280,21 @@ function severityValue(level) {
   return ({ LOW: 0, MODERATE: 1, HIGH: 2 })[level] || 0;
 }
 
+function manaSample(record) {
+  if (!record.openingHandFrozen || !record.openingHand.every(c => c.typeLine)) return null;
+  const draws = record.drawSequence;
+  const tail = [];
+  for (let i = draws.length - 1; i >= 0 && draws[i]?.land && !draws[i].ambiguous && draws[i].lands >= 5; i--) tail.unshift(draws[i]);
+  // Require a sustained dry spell across turns, not a single draw spell.
+  const lateFlood = tail.length >= 4 && new Set(tail.map(d => d.turn)).size >= 3;
+  return {
+    complete: !draws.includes(null),
+    cards: record.openingHand.length + draws.filter(Boolean).length,
+    lands: record.openingHand.filter(isLand).length + draws.filter(d => d?.land).length,
+    lateDraws: lateFlood ? tail.map(d => d.name) : []
+  };
+}
+
 function playerVariance(player, review, local) {
   const timeline = player?.timeline || [];
   const final = timeline.at(-1) || { lands: 0, playerTurn: 0, visibleNonlands: 0 };
@@ -274,18 +306,27 @@ function playerVariance(player, review, local) {
   let expectedLands = null;
   let observedLands = null;
 
+  const origins = final.origins || {};
+  const ordinaryLands = final.lands - (origins.fromLibrary || 0) - (origins.otherOwner || 0) - (origins.other || 0);
+  const sample = player?.sample;
+  const lateDraws = local && review.status === 'complete' && Array.isArray(sample?.lateDraws) ? sample.lateDraws : [];
   if (local) {
     const drawn = review.drawnCards || review.cardsSeen || [];
     const deckLands = (review.deck?.lands || []).reduce((total, card) => total + Number(card.quantity || 1), 0);
     const deckTotal = Number(review.deck?.total || 40);
-    const observed = drawn.reduce((total, card) => total + Number(card.quantity || 1), 0);
-    observedLands = drawn.filter(isLand).reduce((total, card) => total + Number(card.quantity || 1), 0);
+    const legacy = !sample && !(review.captureVersion >= 9);
+    const count = cards => cards.reduce((total, card) => total + Number(card.quantity || 1), 0);
+    const observed = legacy ? count(drawn) : (sample?.complete ? sample.cards : 0);
+    observedLands = legacy ? count(drawn.filter(isLand)) : (sample?.complete ? sample.lands : null);
     if (observed && deckLands) {
       expectedLands = observed * deckLands / deckTotal;
       delta = observedLands - expectedLands;
     }
     const fourthTurn = timeline.find((turn) => turn.playerTurn === 4);
-    if ((fourthTurn && fourthTurn.lands <= 2) || (delta !== null && delta <= -3)) {
+    if (lateDraws.length) {
+      level = lateDraws.length >= 5 || delta >= 3 ? 'HIGH' : 'MODERATE';
+      kind = 'flooded';
+    } else if ((fourthTurn && fourthTurn.lands <= 2) || (delta !== null && delta <= -3)) {
       level = 'HIGH';
       kind = 'starved';
     } else if (delta !== null && delta >= 3) {
@@ -303,13 +344,13 @@ function playerVariance(player, review, local) {
     if (fourthTurn && fourthTurn.lands <= 2) {
       level = 'HIGH';
       kind = 'starved';
-    } else if (final.lands >= 9 && final.lands >= Number(final.visibleNonlands || 0) + 3) {
+    } else if (ordinaryLands >= 9 && ordinaryLands >= Number(final.visibleNonlands || 0) + 3) {
       level = 'HIGH';
       kind = 'flooded';
     } else if (earlyMisses.length >= 2 || (timeline.length >= 5 && final.lands <= 3)) {
       level = 'MODERATE';
       kind = 'starved';
-    } else if (final.lands >= 7 && final.lands > Number(final.visibleNonlands || 0)) {
+    } else if (ordinaryLands >= 7 && ordinaryLands > Number(final.visibleNonlands || 0)) {
       level = 'MODERATE';
       kind = 'flooded';
     }
@@ -317,7 +358,12 @@ function playerVariance(player, review, local) {
 
   const expectedText = expectedLands === null
     ? null
-    : `${observedLands} lands observed versus ${expectedLands.toFixed(1)} expected from the registered ${review.deck?.lands?.reduce((total, card) => total + Number(card.quantity || 1), 0) || 0}/${review.deck?.total || 40} mana base`;
+    : `${observedLands} lands${sample ? ` in ${sample.cards} cards from the kept hand and draws` : ' observed'} versus ${expectedLands.toFixed(1)} expected from the registered ${review.deck?.lands?.reduce((total, card) => total + Number(card.quantity || 1), 0) || 0}/${review.deck?.total || 40} mana base`;
+  const provenance = [
+    origins.fromLibrary && `${origins.fromLibrary} directly from the library`,
+    origins.otherOwner && `${origins.otherOwner} from ${local ? 'your opponent’s' : 'your'} deck`,
+    origins.other && `${origins.other} from other sources`
+  ].filter(Boolean);
   const development = timeline.length
     ? `${final.lands} lands after ${final.playerTurn} turns · ${missed.length} turn${missed.length === 1 ? '' : 's'} without an observed land increase or play${local ? '' : ` · ${Number(final.visibleNonlands || 0)} nonland cards visible in public zones`}`
     : 'No reliable turn-by-turn mana record';
@@ -329,7 +375,10 @@ function playerVariance(player, review, local) {
     missedLandDrops: missed.map((turn) => turn.playerTurn),
     expectedLands: expectedLands === null ? null : Math.round(expectedLands * 10) / 10,
     observedLands,
-    detail: [expectedText, development].filter(Boolean).join('. ') + '.'
+    lateDraws,
+    detail: [lateDraws.length && lateDraws.join(' → '), expectedText, development,
+      provenance.length && `Lands outside the draw estimate · ${provenance.join(', ')}`
+    ].filter(Boolean).join('. ') + '.'
   };
 }
 
@@ -337,6 +386,13 @@ function varianceAnalysis(review) {
   const you = playerVariance(review.playerMana?.you, review, true);
   const opponent = playerVariance(review.playerMana?.opponent, review, false);
   const level = severityValue(you.level) >= severityValue(opponent.level) ? you.level : opponent.level;
+  if (you.lateDraws.length) {
+    const hand = review.playerMana.you.handLands;
+    return {
+      level, you, opponent, headline: 'Late flood',
+      summary: `Your last ${you.lateDraws.length} draws were lands. You finished with ${you.finalLands} lands in play${Number.isInteger(hand) ? ` and ${hand} in hand` : ''}.`
+    };
+  }
   const subjects = [you.level !== 'LOW' ? `your mana was ${you.kind}` : null, opponent.level !== 'LOW' ? `the opponent was ${opponent.kind}` : null].filter(Boolean);
   return {
     level,
@@ -467,23 +523,36 @@ function contributionAnalysis(review) {
   // Never convert power blocked into hypothetical damage prevented.
   const links = review.links || [];
   const support = new Map();
+  const credit = (source, label, detail) => {
+    if (!deckNames.has(normalizeCardName(source.name))) return;
+    const row = support.get(source.name) || { name: source.name, label, details: new Set() };
+    row.details.add(detail);
+    support.set(source.name, row);
+  };
   for (const link of links) {
-    if (link.kind === 'block' && link.power >= 4) {
-      const token = links.find(l => l.kind === 'token' && l.target.instanceId === link.source.instanceId);
-      const source = token?.source || link.source;
-      support.set(source.name, { name: source.name, label: 'BLOCK',
-        detail: (token ? 'Token blocked ' : 'Blocked ') + link.target.name + ' on turn ' + link.turn });
+    const { kind, source, target, turn } = link;
+    if (kind === 'block' && link.power >= 4) {
+      const token = links.find(l => l.kind === 'token' && l.target.instanceId === source.instanceId);
+      credit(token?.source || source, 'BLOCK', (token ? 'Token blocked ' : 'Blocked ') + target.name + ' on turn ' + turn);
     }
-    if (link.kind === 'selectionCast') {
-      support.set(link.source.name, { name: link.source.name, label: 'CARD SELECTION',
-        detail: 'Found ' + link.target.name + ' on turn ' + link.selectedTurn + ', cast on turn ' + link.turn });
+    if (kind === 'selectionCast') credit(source, 'CARD SELECTION', `Found ${target.name} on turn ${link.selectedTurn}, cast on turn ${turn}`);
+    if (kind === 'landReturn') {
+      const played = links.some(l => l.kind === 'recoveredPlay' && l.handId === target.instanceId);
+      credit(source, 'LAND RECOVERY', `Recovered ${target.name} on turn ${turn}` + (played ? ', played that turn' : ''));
     }
+    if (kind === 'bounce') credit(source, 'BOUNCE', `Returned ${target.name} to hand on turn ${turn}`);
+    if (kind === 'trade') credit(source, 'TRADE', `Traded with ${target.name} on turn ${turn}`);
   }
-  for (const entry of support.values()) {
-    if (!deckNames.has(normalizeCardName(entry.name))) continue;
-    const existing = mvp.find(row => row.name === entry.name);
-    if (existing) existing.detail += ' · ' + entry.detail;
-    else if (mvp.length < 3) mvp.push(entry);
+  // Preserve the damage leaders, with room for one additional card that
+  // contributed in multiple ways without dealing player damage.
+  for (const { name, label, details } of support.values()) {
+    const detail = [...details].join(' · ');
+    const existing = mvp.find(row => row.name === name);
+    if (existing) existing.detail += ' · ' + detail;
+    else if (mvp.length < 3 || (mvp.length === 3 && details.size >= 2)) {
+      const damageRow = damage.find(row => row.name === name);
+      mvp.push({ name, label: details.size > 1 ? 'SUPPORT' : label, detail: damageRow ? damageRow.detail + ' · ' + detail : detail });
+    }
   }
   const playedNames = new Set(played.map((card) => normalizeCardName(card.name)));
   const drawnNames = new Set((review.drawnCards || review.cardsSeen || []).map((card) => normalizeCardName(card.name)));
@@ -899,6 +968,13 @@ function verdictAnalysis(review, { variance, drawQuality, contributions, gameSha
     };
   }
 
+  if (!won && yourVariance.lateDraws?.length) {
+    return {
+      tone: 'neutral', label: 'LATE FLOOD', title: 'Loss after a run of land draws.',
+      summary: variance.summary, action: 'This sequence alone gives little reason to change the land count.'
+    };
+  }
+
   if (!won && ['HIGH', 'MODERATE'].includes(yourVariance.level) && ['flooded', 'starved'].includes(yourVariance.kind)) {
     return {
       tone: 'retry',
@@ -1295,75 +1371,120 @@ function reviewEventGroups(reviews, { currentDraftId = null, currentFormat = nul
   return result.sort((left, right) => right.latestAt.localeCompare(left.latestAt));
 }
 
-// Once an event is decided there is no next game for this deck, so the final game's
-// verdict becomes a wrap-up of the run instead of a change suggestion. Takeaways are
-// framed for the next draft; the deck itself is finished.
-function eventWrapUpVerdict(group) {
-  if (!group || (!group.trophy && !group.eliminated)) return null;
-  const games = (group.games || []).filter((game) => game.postGame);
-  const losses = games.filter((game) => game.won === false);
-  const abandoned = games.filter((game) => game.earlyConcession).length;
-  const varianceLosses = losses.filter((game) => !game.earlyConcession
-    && game.postGame?.variance?.you?.level !== 'LOW'
-    && ['flooded', 'starved'].includes(game.postGame?.variance?.you?.kind)).length;
+function eventGameNote(game) {
+  const { variance, gameShape, turningPoint } = game.postGame;
+  const mana = variance?.you;
+  if (game.earlyConcession) return 'Early concession · limited evidence';
+  if (turningPoint?.detected) return turningPoint.title;
+  if (gameShape?.tier === 'one-sided') {
+    const final = game.gameTrajectory?.at(-1);
+    return final ? `Sustained pressure. Creature power ended at ${final.opponent.power} to your ${final.you.power}.` : gameShape.headline;
+  }
+  if (mana?.lateDraws?.length) return `Late flood. Your last ${mana.lateDraws.length} draws were lands.`;
+  if (mana?.level && mana.level !== 'LOW') {
+    const issue = mana.kind === 'starved' ? 'Mana shortage' : 'Flood';
+    if (Number.isFinite(mana.expectedLands)) return `${issue} · ${mana.observedLands} lands observed, ${mana.expectedLands} expected.`;
+    return `${issue} · ${mana.finalLands} lands after ${mana.turns} turns.`;
+  }
+  const leader = (game.cardsPlayed || []).filter(c => c.playerDamage > 0).sort((a, b) => b.playerDamage - a.playerDamage)[0];
+  if (leader) return `${leader.name} dealt ${leader.playerDamage} damage to your opponent.`;
+  if (gameShape?.available) return gameShape.label;
+  return 'Limited game evidence';
+}
 
-  const tally = (pick) => {
-    const counts = new Map();
-    for (const game of games) {
-      if (game.earlyConcession) continue;
-      for (const card of pick(game) || []) {
-        const key = normalizeCardName(card.name);
-        const current = counts.get(key) || { name: card.name, count: 0 };
-        current.count += 1;
-        counts.set(key, current);
+// Count each card at most once per recorded game, across all deck versions.
+function repeatedCard(games, pick) {
+  const counts = new Map();
+  for (const game of games) {
+    const seen = new Set();
+    for (const card of pick(game) || []) {
+      const key = normalizeCardName(card.name);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const row = counts.get(key) || { name: card.name, count: 0 };
+      row.count++;
+      counts.set(key, row);
+    }
+  }
+  return [...counts.values()].filter(c => c.count >= 2).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))[0];
+}
+
+function eventTakeaway(games) {
+  const color = games.flatMap(game => (game.stranded || [])
+    .filter(c => c.kind === 'color' && c.turns >= 2)
+    .map(c => ({ ...c, game: game.draftGameNumber, sources: game.deck?.mana?.sources }))).sort((a, b) => b.turns - a.turns)[0];
+  if (color) {
+    const { hybridGroups, fixedColors } = manaProfile(color.manaCost);
+    const doubleHybrid = !fixedColors.length && hybridGroups.length === 2 && hybridGroups[0].length === 2
+      && hybridGroups[0].join() === hybridGroups[1].join();
+    if (doubleHybrid && hybridGroups[0].every(c => Number.isFinite(color.sources?.[c]))) {
+      const available = hybridGroups[0].filter(c => color.sources[c] > 0);
+      if (available.length === 1) {
+        const names = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' };
+        const key = available[0];
+        const other = hybridGroups[0].find(c => c !== key);
+        const count = color.sources[key];
+        return `With ${count} ${names[key]} source${count === 1 ? '' : 's'} and no ${names[other]}, ${color.name} effectively required double ${names[key]}. In game ${color.game}, you had enough lands but too little ${names[key]} mana on ${color.turns} turns.`;
       }
     }
-    const top = [...counts.values()].sort((left, right) => right.count - left.count || left.name.localeCompare(right.name))[0];
-    return top && top.count >= 2 ? top : null;
-  };
-  const repeatedMvp = tally((game) => game.postGame?.contributions?.mvp);
-  const repeatedLvp = tally((game) => game.postGame?.contributions?.lvp);
-
-  const manualCount = (group.manualWins || 0) + (group.manualLosses || 0);
-  const manualNote = manualCount
-    ? ` ${manualCount} game${manualCount === 1 ? ' was' : 's were'} recorded manually and carried no game evidence.`
-    : '';
-  const evidence = `${games.length + manualCount} GAMES · ${group.record} · ${group.trophy ? 'TROPHY' : 'EVENT COMPLETE'}`;
-  if (group.trophy) {
-    return {
-      scope: 'event',
-      tone: 'celebration',
-      label: 'TROPHY',
-      title: `Trophy: ${group.record} with ${group.name}.`,
-      evidence,
-      summary: `You finished the event at ${group.record}.${repeatedMvp ? ` ${repeatedMvp.name} delivered attributable damage in ${repeatedMvp.count} of the wins.` : ''}${varianceLosses ? ` ${varianceLosses === 1 ? 'The loss' : 'Some losses'} came with a mana-variance excuse.` : ''}${manualNote}`,
-      action: 'Bank it. This deck is finished — bring the run to a fresh draft.'
-    };
+    const lesson = doubleHybrid
+      ? 'In similar drafts, check for two sources that can each pay a hybrid symbol.'
+      : 'In similar drafts, compare colored costs with the sources available on curve.';
+    return `In game ${color.game}, you had enough lands for ${color.name} but lacked the colors on ${color.turns} turns. ${lesson}`;
   }
-  const summaryParts = [`You finished the event at ${group.record}${abandoned ? `, including ${abandoned} early concession${abandoned === 1 ? '' : 's'} that carried no deck evidence` : ''}.${manualNote}`];
-  if (varianceLosses) summaryParts.push(`${varianceLosses} of the ${losses.length} losses crossed a mana-variance threshold, which limits deck-level conclusions.`);
-  if (repeatedLvp) summaryParts.push(`${repeatedLvp.name} drew concrete negative evidence in ${repeatedLvp.count} games — the clearest repeatable signal of the run.`);
+  const repeatedLvp = repeatedCard(games, g => g.postGame.contributions?.lvp);
+  if (repeatedLvp) return `${repeatedLvp.name} stayed uncast in ${repeatedLvp.count} games. Its casting cost is worth comparing with alternatives in the next draft.`;
+  const losses = games.filter(g => g.won === false);
+  if (losses.filter(g => g.postGame.gameShape?.tier === 'one-sided').length >= 2) {
+    return 'Multiple losses ended under sustained pressure. Early blockers and cheap interaction are worth comparing in the next draft.';
+  }
+  if (losses.some(g => g.postGame.variance?.you?.lateDraws?.length)) {
+    return 'A late run of lands alone gives little reason to lower the land count in a similar deck.';
+  }
+  return '';
+}
+
+function eventWrapUpVerdict(group) {
+  if (!group || (!group.trophy && !group.eliminated)) return null;
+  const games = (group.games || []).filter(game => game.postGame);
+  const evidence = games.filter(game => !game.earlyConcession);
+  const recovery = repeatedCard(evidence, g => (g.links || []).filter(l => l.kind === 'landReturn').map(l => l.source));
+  const mvp = repeatedCard(evidence, g => g.postGame.contributions?.mvp);
+  const summary = [];
+  if (recovery) summary.push(`${recovery.name} recovered a land in ${recovery.count} games.`);
+  else if (mvp) summary.push(`${mvp.name} was an MVP candidate in ${mvp.count} games.`);
+  const losses = evidence.filter(g => g.won === false);
+  const issues = losses.map(g => g.postGame.variance?.you).filter(m => ['HIGH', 'MODERATE'].includes(m?.level)).map(m => m.kind);
+  if (issues.length && losses.length > 1) {
+    const issue = new Set(issues).size > 1 ? 'Flood or mana shortage' : issues.includes('flooded') ? 'Flood' : 'Mana shortage';
+    summary.push(`${issue} showed up in ${issues.length} of ${losses.length} reviewed losses.`);
+  }
+  const manual = (group.manualWins || 0) + (group.manualLosses || 0);
+  if (manual) summary.push(`${manual} game${manual === 1 ? ' was' : 's were'} recorded manually and carried no game evidence.`);
+  const names = new Set(games.map(g => g.deck?.name).filter(Boolean));
   return {
     scope: 'event',
-    tone: 'wrap',
-    label: 'DRAFT COMPLETE',
-    title: `${group.record}: this event is over.`,
-    evidence,
-    summary: summaryParts.join(' '),
-    action: repeatedLvp
-      ? `No more games with this deck. In the next draft, be slower to main-deck ${repeatedLvp.name} on similar data.`
-      : 'No more games with this deck — take the reads into your next draft.'
+    tone: group.trophy ? 'celebration' : 'wrap',
+    label: group.trophy ? 'TROPHY' : 'DRAFT COMPLETE',
+    title: names.size > 1 ? `${group.record} across ${names.size} builds` : `${group.name} · ${group.record}`,
+    evidence: `${games.length + manual} GAMES · ${group.record} · ${group.trophy ? 'TROPHY' : 'EVENT COMPLETE'}`,
+    summary: summary.join(' '),
+    recap: games.map(g => ({
+      number: g.draftGameNumber, result: g.won === true ? 'Win' : g.won === false ? 'Loss' : 'Draw',
+      turns: g.turns, note: eventGameNote(g)
+    })),
+    action: eventTakeaway(evidence)
   };
 }
 
 // Deck evidence resets when the list changes. Elimination risk follows
 // the whole event, including losses entered under Played Elsewhere.
-function pickTwoVerdict(verdict, event, review, series) {
+function pickTwoVerdict(verdict, event, review, series, gameVerdict) {
   if (event?.format !== 'pick-two' || review.status !== 'complete') return verdict;
   if (event.trophy || event.eliminated) {
     // The companion adds the full wrap-up to the final game. Earlier
     // games should not invite another test with a finished deck either.
-    return { ...verdict, label: event.trophy ? 'TROPHY' : 'DRAFT COMPLETE',
+    return { ...gameVerdict, scope: 'game', deviation: verdict.deviation, label: event.trophy ? 'TROPHY' : 'DRAFT COMPLETE',
       action: `This Pick Two draft finished at ${event.wins}–${event.losses}.` };
   }
   if (event.losses !== EVENT_LOSS_CAPS[event.format] - 1) return verdict;
@@ -1415,7 +1536,7 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
       buildDeviation,
       gameVerdict,
       series,
-      verdict: pickTwoVerdict(verdict, event, review, series)
+      verdict: pickTwoVerdict(verdict, event, review, series, gameVerdict)
     }
   };
 }
@@ -1645,6 +1766,10 @@ class GameReviewTracker extends EventEmitter {
       maxTurn: 0,
       cardsSeen: new Map(),
       drawnCards: new Map(),
+      handEntries: new Map(),
+      landEntries: new Map(),
+      drawSequence: [],
+      handLandCount: null,
       playedCards: new Map(),
       opponentCardsSeen: new Map(),
       opponentPlayedCards: new Map(),
@@ -1711,11 +1836,35 @@ class GameReviewTracker extends EventEmitter {
       record.drawnCards.clear();
       record.gameStarted = true;
     }
-    for (const card of state.hand || []) record.drawnCards.set(cardKey(card), clone(card));
     for (const link of state.reviewEvents || []) {
-      if (link.kind === 'land') record.landTurns.add(link.turn);
+      if (link.kind === 'handEntry') record.handEntries.set(link.id, link);
+      else if (link.kind === 'landEntry') record.landEntries.set(link.id, link);
+      else if (link.kind === 'land') record.landTurns.add(link.turn);
       else record.links.set([link.turn, link.kind, link.source.instanceId, link.target.instanceId, link.landId, link.victim?.instanceId, link.dealer?.instanceId].join('/'), link);
     }
+    // Keep all cards seen in hand for IIH. Only the kept hand and explicit
+    // library draws belong in the random mana sample. Unknown arrivals
+    // break a run rather than silently extending it across missing evidence.
+    if (Array.isArray(state.hand)) record.handLandCount = state.hand.filter(isLand).length;
+    const newCards = [];
+    for (const card of state.hand || []) {
+      const key = cardKey(card);
+      if (gameTurn && !record.drawnCards.has(key) && !record.openingHand.some(c => cardKey(c) === key)) {
+        const entry = record.handEntries.get(card.instanceId);
+        if (!entry || !card.typeLine) newCards.push(null);
+        else if (entry.move === 'Draw' && entry.from === 'ZoneType_Library') {
+          const lands = (state.battlefield || []).filter(c => isLand(c) && c.controllerSeatId === state.localSeatId).length;
+          newCards.push({ turn: entry.turn, land: isLand(card), lands, name: card.name });
+        }
+      }
+      record.drawnCards.set(key, clone(card));
+    }
+    // A hand snapshot can reorder cards drawn together. A mixed batch
+    // cannot establish the order of the last spell and the last land.
+    if (newCards.some(c => c?.land) && newCards.some(c => c && !c.land)) {
+      for (const draw of newCards) if (draw) draw.ambiguous = true;
+    }
+    record.drawSequence.push(...newCards);
 
     const localCards = [
       ...(state.hand || []),
@@ -1837,9 +1986,17 @@ class GameReviewTracker extends EventEmitter {
         ? record.playedCards.size
         : (state.visibleOpponentCards || []).filter((card) => !isLand(card)).length;
       const previousSeatTurn = seatTurns.get(gameTurn);
+      const origins = { otherOwner: 0, fromLibrary: 0, other: 0 };
+      for (const land of lands) {
+        const entry = record.landEntries.get(land.instanceId);
+        if (land.ownerSeatId && land.ownerSeatId !== activeSeatId) origins.otherOwner++;
+        else if (entry?.from === 'ZoneType_Library') origins.fromLibrary++;
+        else if (land.objectType === 'GameObjectType_Token' || (entry && entry.from !== 'ZoneType_Hand')) origins.other++;
+      }
       const observation = {
         gameTurn,
         lands: lands.length,
+        origins,
         visibleNonlands,
         hand: Number(zone.hand ?? 0),
         library: Number(zone.library ?? 0),
@@ -1968,7 +2125,11 @@ class GameReviewTracker extends EventEmitter {
       })),
       stranded,
       playerMana: {
-        you: { timeline: seatTimeline(record.localSeatId) },
+        you: {
+          timeline: seatTimeline(record.localSeatId),
+          sample: manaSample(record),
+          handLands: record.handLandCount
+        },
         opponent: { timeline: seatTimeline(opponentSeatId) }
       },
       gameTrajectory: [...record.gameTimeline.values()].sort((left, right) => left.gameTurn - right.gameTurn),

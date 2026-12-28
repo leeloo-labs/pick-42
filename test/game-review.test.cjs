@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 8);
+  assert.equal(review.captureVersion, 9);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1173,8 +1173,10 @@ test('a decided event replaces the final verdict with a draft wrap-up', () => {
   const wrap = eventWrapUpVerdict(group);
   assert.equal(wrap.scope, 'event');
   assert.equal(wrap.label, 'DRAFT COMPLETE');
-  assert.match(wrap.title, /2-2: this event is over/);
-  assert.match(wrap.action, /No more games with this deck/);
+  assert.equal(wrap.title, 'Golgari · 2-2');
+  assert.deepEqual(wrap.recap.map(row => row.result), ['Loss', 'Win', 'Win', 'Loss']);
+  assert.match(wrap.recap[0].note, /Early concession/);
+  assert.doesNotMatch(wrap.action, /another game|Wandering Ent|run it back/i);
 
   const trophyGroup = reviewEventGroups(
     [game(1, true), game(2, true), game(3, false), game(4, true), game(5, true)],
@@ -1501,4 +1503,122 @@ test('Pick Two advice follows the whole event across deck changes, without count
   assert.match(advice(game(3, false), [win, loss]).action, /finished at 1–2/);
   const premier = { ...loss, format: 'Premier Draft' };
   assert.equal(advice(premier, [{ ...win, format: 'Premier Draft' }]).action, 'Keep the current build and collect another game.');
+});
+
+test('colored costs consume distinct lands, including two copies of the same hybrid pip', () => {
+  const sisters = { name: 'The Duras Sisters', manaCost: '(B/R)(B/R)' };
+  const dual = { typeLine: 'Land', rulesText: '{T}: Add {B} or {R}.' };
+  const mountain = card(24, 'Mountain', '', 'Basic Land');
+  const island = card(25, 'Island', '', 'Basic Land');
+  const problem = (spell, lands) => castingProblem(spell, lands, sourceCounts(lands));
+  assert.deepEqual(problem(sisters, [mountain, island]).missingColors, ['B', 'R']);
+  assert.equal(problem(sisters, [dual, island]).kind, 'color');
+  assert.equal(problem(sisters, [swampOne, mountain]), null);
+  assert.equal(problem(sisters, [swampOne, swampTwo]), null);
+  assert.equal(problem({ manaCost: '{B}{R}' }, [dual, swampOne]), null);
+  assert.equal(problem({ manaCost: '{B}{R}' }, [dual, island]).kind, 'color');
+  assert.equal(castableByManaBase(sisters, { R: 1 }), false);
+  assert.equal(castableByManaBase(sisters, { R: 2 }), true);
+  assert.equal(castableByManaBase({ manaCost: '{R}{B/R}' }, { R: 1 }), false);
+});
+
+test('recovery, bounce and combat trades use public identities and do not inflate damage', () => {
+  const replay = edit => supportReplay(edit, require('../fixtures/review-late-game.cjs')).postGame;
+  const { highlights, contributions } = replay();
+  const text = highlights.map(h => h.text).join(' ');
+  assert.match(text, /Temporal Conqueror returned Mountain.*played it that turn/);
+  assert.match(text, /Effigy returned Una Chin-Riley/);
+  assert.match(text, /Effigy and Dominion Assault Force.*both died/);
+  assert.match(contributions.mvp.find(row => row.name === 'Interstellar Effigy').detail, /Returned Una.*Traded with Dominion/);
+  assert.equal(contributions.damage[0].label, '4 DAMAGE');
+  const incomplete = replay(states => {
+    states[1].annotations[0].details[0].valueInt32 = [99];
+    states[2].persistentAnnotations = [];
+    states[4].annotations.splice(1, 1);
+  });
+  assert.doesNotMatch(incomplete.highlights.map(h => h.text).join(' '), /played it|returned Una|both died/);
+});
+
+function lateManaReplay(edit = () => {}) {
+  const tracker = new GameReviewTracker();
+  tracker.arm({ deck: { total: 40, lands: [{ name: 'Mountain', quantity: 17 }], cards: [] } });
+  const land = (id, name = 'Mountain', seat = 1) => card(id, name, '', 'Basic Land', seat);
+  const board = Array.from({ length: 7 }, (_, i) => land(40 + i));
+  const opening = [land(1), land(2), land(3), ...[4, 5, 6, 7].map(id => card(id, 'Spell', '', 'Instant'))];
+  const updates = [state({ turn: 1, hand: opening, lands: [] })];
+  const entries = ['Mountain', 'Forest', 'Forest', 'Mountain', 'Island'];
+  const hand = [];
+  for (const [i, name] of entries.entries()) {
+    const turn = [10, 15, 16, 18, 20][i];
+    const drawn = land(100 + i, name);
+    if (i !== 1) hand.push(drawn);
+    const update = state({ turn, hand: i === 1 ? [drawn] : hand.slice(1), lands: board });
+    const entry = { kind: 'handEntry', turn, id: drawn.instanceId, from: i ? 'ZoneType_Library' : 'ZoneType_Graveyard',
+      move: i ? 'Draw' : 'Return' };
+    update.reviewEvents = [entry, entry];
+    if (!i) update.hand = [drawn];
+    if (i === 1) {
+      update.turn.activeSeatId = 2;
+      update.battlefield = board.concat(Array.from({ length: 7 }, (_, n) => land(200 + n, 'Forest', 2)),
+        { ...land(207), controllerSeatId: 2 });
+      update.reviewEvents.push({ kind: 'landEntry', id: 206, turn, from: 'ZoneType_Library', move: 'Put' });
+    }
+    updates.push(update);
+  }
+  edit(updates);
+  updates.at(-1).complete = true;
+  updates.at(-1).result = { won: false };
+  for (const update of updates) tracker.consume(update);
+  return analyzePostGameReview(tracker.snapshot().latest);
+}
+
+test('late flood includes replacement draws, excludes recovery, fetches and lands played from the other deck', () => {
+  const review = lateManaReplay();
+  const { variance, gameVerdict } = review.postGame;
+  assert.equal(variance.headline, 'Late flood');
+  assert.equal(variance.you.kind, 'flooded');
+  assert.deepEqual(variance.you.lateDraws, ['Forest', 'Forest', 'Mountain', 'Island']);
+  assert.equal(variance.you.observedLands, 7);
+  assert.equal(review.playerMana.you.sample.cards, 11);
+  assert.equal(review.cardsSeenCount, 12);
+  assert.match(variance.summary, /7 lands in play and 3 in hand/);
+  assert.equal(variance.opponent.finalLands, 8);
+  assert.equal(variance.opponent.kind, 'stable');
+  assert.match(variance.opponent.detail, /1 directly from the library, 1 from your deck/);
+  assert.equal(gameVerdict.label, 'LATE FLOOD');
+});
+
+test('a selected land, interrupted run, early land drops, or missing draw event cannot establish late flood', () => {
+  for (const edit of [
+    updates => { updates[3].reviewEvents[0].move = 'Put'; },
+    updates => { updates[3].hand[0].typeLine = 'Creature'; },
+    updates => { updates[3].battlefield = updates[3].battlefield.slice(0, 3); },
+    updates => { updates[4].reviewEvents = []; },
+    updates => { for (const u of updates.slice(2)) u.reviewEvents[0].turn = 20; }
+  ]) assert.deepEqual(lateManaReplay(edit).postGame.variance.you.lateDraws, []);
+});
+
+test('the event recap distinguishes pressure, late flood, repeated support and color requirements', () => {
+  const review = lateManaReplay();
+  const game = (n, won, extra) => ({
+    ...review, id: 'event-' + n, draftId: 'event', format: 'Pick Two Draft', completedAt: String(n), won,
+    links: [1, 2].map(() => ({ kind: 'landReturn', source: { name: 'Temporal Conqueror' } })),
+    postGame: { contributions: {}, variance: { you: { level: 'LOW' } } }, ...extra
+  });
+  const games = [
+    game(1, true, { cardsPlayed: [{ name: 'Planetary Patrol', playerDamage: 9 }] }),
+    game(2, false, { postGame: { gameShape: { tier: 'one-sided' } },
+      gameTrajectory: [{ opponent: { power: 15 }, you: { power: 2 } }] }),
+    game(3, false, { postGame: review.postGame, stranded: [
+      { name: 'The Duras Sisters', manaCost: '(B/R)(B/R)', kind: 'color', turns: 3 }] })
+  ];
+  const wrap = eventWrapUpVerdict(reviewEventGroups(games.reverse())[0]);
+  assert.match(wrap.recap[0].note, /Planetary Patrol dealt 9/);
+  assert.match(wrap.recap[1].note, /15 to your 2/);
+  assert.match(wrap.recap[2].note, /Late flood/);
+  assert.match(wrap.summary, /recovered a land in 3 games/);
+  assert.match(wrap.action, /The Duras Sisters.*hybrid/);
+  assert.doesNotMatch(wrap.action, /cut|another game|run it back/i);
+  games[0].deck = { mana: { sources: { B: 0, R: 7 } } };
+  assert.match(eventWrapUpVerdict(reviewEventGroups(games)[0]).action, /7 red sources and no black.*double red/);
 });
