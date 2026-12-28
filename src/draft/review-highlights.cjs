@@ -8,7 +8,7 @@ const join = names => names.length <= 2 ? names.join(' and ') : names.slice(0, -
 function verifiedUntap(links, hit, seat) {
   if (!hit || !dealtBy(hit, seat) || hit.stateId == null) return null;
   const link = links.find(l => l.kind === 'untapHit' && l.turn === hit.turn && l.stateId === hit.stateId
-    && l.target.instanceId === hit.sourceCard.instanceId && l.amount === hit.amount && l.untapState < hit.stateId);
+    && l.target.instanceId === hit.sourceCard?.instanceId && l.amount === hit.amount && l.untapState < hit.stateId);
   return link && links.some(l => l.kind === 'cast' && l.turn === hit.turn
     && l.source.instanceId === link.source.instanceId && l.stateId < link.untapState) ? link : null;
 }
@@ -121,7 +121,50 @@ function combatConcession(review) {
   return lines.join(' ');
 }
 
+function stunInvestments(links) {
+  const groups = new Map();
+  for (const link of links.filter(l => l.kind === 'paidStun')) {
+    const key = link.turn + '/' + link.source.instanceId;
+    if (!groups.has(key)) groups.set(key, new Map());
+    groups.get(key).set(link.activationId, link);
+  }
+  return [...groups.values()].map(group => {
+    const payments = [...group.values()];
+    const { source, turn } = payments[0];
+    return { source, turn, count: payments.length, mana: payments.reduce((sum, p) => sum + p.mana, 0) };
+  });
+}
+
+// Require both physical lineage and the uninterrupted hand instance.
+// A second copy or a later trip through the library breaks the sequence.
+function drawnAnswer(links, answer) {
+  const cast = links.find(l => l.kind === 'cast' && l.turn === answer.turn && l.source.instanceId === answer.source.instanceId &&
+    l.stateId <= answer.stateId && l.handId && !l.face);
+  return cast && links.find(l => l.kind === 'draw' && l.target.instanceId === cast.handId &&
+    l.target.stableId && 'i:' + l.target.stableId === cast.source.stableId && l.stateId < cast.stateId);
+}
+
+function answerUntap(links, damage, seat, answer) {
+  if (!seat) return null;
+  return damage.find(e => e.turn === answer.turn && hitsPlayer(e, 3 - seat) && dealtBy(e, seat) &&
+    verifiedUntap(links, e, seat)?.source.instanceId === answer.source.instanceId);
+}
+
+function toughnessLoss(link) {
+  const signed = value => value > 0 ? '+' + value : String(value);
+  return Number.isFinite(link.power) ? signed(link.power) + '/' + signed(link.toughness) : link.toughness + ' toughness';
+}
+
 function supportingPlays(links, damage, seat, add) {
+  for (const { source, turn, mana, count } of stunInvestments(links)) {
+    const hits = damage.filter(e => e.turn > turn && e.sourceCard?.instanceId === source.instanceId &&
+      dealtBy(e, seat) && hitsPlayer(e, 3 - seat) && ['First-strike damage', 'Combat damage'].includes(e.step));
+    const turns = [...new Set(hits.map(e => e.turn))];
+    add(turn, 'You spent ' + mana + ' mana on ' + count + ' activation' + (count === 1 ? '' : 's') +
+      ' to remove ' + count + ' stun counter' + (count === 1 ? '' : 's') + ' from ' + source.name + '.' +
+      (hits.length ? ' It dealt ' + total(hits) + ' combat damage to your opponent on turn' +
+        (turns.length > 1 ? 's ' : ' ') + join(turns) + '.' : ''));
+  }
   const boosts = new Map();
   const laterCombat = (link, after) => damage.filter(e => e.turn === link.turn && e.stateId > after
     && e.sourceCard?.instanceId === link.target.instanceId && dealtBy(e, seat) && hitsPlayer(e, 3 - seat)
@@ -131,7 +174,17 @@ function supportingPlays(links, damage, seat, add) {
     if (kind === 'recoveredPlay' && !links.some(l => l.kind === 'landBoost' && l.landId === target.instanceId)) {
       add(turn, source.name + ' returned ' + target.name + ' from your graveyard. You played it that turn.');
     }
-    if (kind === 'bounce') add(turn, source.name + ' returned ' + target.name + ' to your opponent’s hand.');
+    if (kind === 'bounce') {
+      const lines = [source.name + ' returned ' + target.name + ' to your opponent’s hand.'];
+      for (const detached of links.filter(l => l.kind === 'bounceAura' && l.stateId === link.stateId &&
+          l.source.instanceId === source.instanceId && l.target.instanceId === target.instanceId)) {
+        const loss = links.find(l => l.kind === 'bounceLoss' && l.aura.instanceId === detached.aura.instanceId &&
+          l.source.instanceId === source.instanceId && l.stateId >= link.stateId);
+        lines.push('The ' + detached.aura.name + (detached.role ? ' Role' : '') + ' went to the graveyard' +
+          (loss ? ', and its trigger cost you ' + loss.amount + ' life' : '') + '.');
+      }
+      add(turn, lines.join(' '));
+    }
     if (kind === 'assistedDamage') {
       const hits = laterCombat(link, link.stateId);
       add(turn, 'As ' + source.name + ' resolved, ' + target.name + ' dealt ' + link.amount + ' damage to '
@@ -206,7 +259,11 @@ function defensivePlays(links, damage, add) {
   for (const group of removals.values()) {
     const { turn, source, target, move } = group[0];
     const spell = 'Your opponent’s ' + source.name;
-    if (move === 'Damage') {
+    if (move === 'ZeroToughness') {
+      const effect = group[0];
+      add(turn, spell + ' gave ' + target.name + ' ' + toughnessLoss(effect) + '. Its toughness fell from ' +
+        effect.before + ' to ' + (effect.before + effect.toughness) + ' and it died.');
+    } else if (move === 'Damage') {
       const dealers = group.map(l => l.dealer?.name).filter(Boolean);
       const agent = dealers.length ? 'As your opponent’s ' + source.name + ' resolved, ' + join(dealers) : spell;
       add(turn, agent + ' dealt ' + total(group) + ' damage to your ' + target.name + ', which died.');
@@ -328,7 +385,20 @@ function interactionPlays(review, seat, defense, add) {
       const response = pending ? (pending.onlyTarget
         ? ', leaving ' + pending.name + ' without its target'
         : ' while ' + pending.name + ' was also targeting it') : '';
-      add(turn, source.name + ' removed ' + target.name + response + '.');
+      const draw = drawnAnswer(links, link);
+      const played = draw ? draw.source.name + ' drew ' + draw.target.name + ' on turn ' + draw.turn + '. That copy' : source.name;
+      const lines = [played + ' removed ' + target.name +
+        (link.move === 'ZeroToughness' ? ' with ' + toughnessLoss(link) : '') + response + '.'];
+      const hit = answerUntap(links, review.damageEvents || [], seat, link);
+      if (hit) {
+        const earlier = review.damageEvents.filter(e => e.turn === turn && e.stateId < hit.stateId &&
+          e.sourceCard?.instanceId === hit.sourceCard.instanceId && hitsPlayer(e, 3 - seat) && dealtBy(e, seat));
+        const amount = hit.amount === 1 ? '1 damage' : hit.amount + ' damage';
+        lines.push('Casting it untapped ' + hit.sourceCard.name + ', which dealt ' +
+          (earlier.length === 1 && hit.amount === 1 && earlier[0].amount === 1 ? 'its second point of damage that turn' :
+            amount + ' to your opponent') + '.');
+      }
+      add(turn, lines.join(' '));
     }
     if (kind === 'tokenBounce') {
       const cost = links.find(l => l.turn === turn && l.kind === 'bargain' && l.source.instanceId === source.instanceId);
@@ -477,4 +547,4 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
   return moments.sort((a, b) => a.turn - b.turn);
 }
 
-module.exports = { winningFinish, reviewHighlights };
+module.exports = { winningFinish, reviewHighlights, stunInvestments, drawnAnswer, answerUntap };

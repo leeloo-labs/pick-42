@@ -4,12 +4,12 @@ const { EventEmitter } = require('node:events');
 const { manaProfile, manaValue, plainLaneName } = require('./blend-engine.cjs');
 const { normalizeFormat, trophyThreshold } = require('./archetype-corpus.cjs');
 const { normalizeCardName } = require('./csv.cjs');
-const { winningFinish, reviewHighlights } = require('./review-highlights.cjs');
+const { winningFinish, reviewHighlights, stunInvestments, drawnAnswer, answerUntap } = require('./review-highlights.cjs');
 
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 13;
+const CAPTURE_VERSION = 14;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -542,6 +542,13 @@ function contributionAnalysis(review) {
       credit(source, 'LAND RECOVERY', `Recovered ${target.name} on turn ${turn}` + (played ? ', played that turn' : ''));
     }
     if (kind === 'bounce') credit(source, 'BOUNCE', `Returned ${target.name} to hand on turn ${turn}`);
+    if (kind === 'bounceAura') credit(source, 'BOUNCE', 'Removed ' + link.aura.name + (link.role ? ' Role' : ''));
+    if (kind === 'answer') {
+      const draw = drawnAnswer(links, link);
+      if (draw) credit(draw.source, 'DRAW', 'Drew ' + draw.target.name + ', which removed ' + target.name + ' on turn ' + turn);
+      const hit = answerUntap(links, review.damageEvents || [], inferredLocalSeatId(review), link);
+      if (hit) credit(hit.sourceCard, 'UNTAP', 'Dealt ' + hit.amount + ' after ' + source.name + ' untapped it on turn ' + turn);
+    }
     if (kind === 'counter') credit(source, 'COUNTER', `Countered ${target.name} on turn ${turn}`);
     if (kind === 'auraReturn') {
       credit(source, 'BOUNCE', `Returned ${target.name} to hand and removed ${link.aura.name} on turn ${turn}`);
@@ -561,6 +568,12 @@ function contributionAnalysis(review) {
     if (kind === 'toLibrary') credit(target, 'TARGETED', source.name + ' put it into your library on turn ' + turn);
     if (kind === 'roleLoss') credit(source, 'ROLE', target.name + ' caused ' + link.amount + ' life loss on turn ' + turn);
     if (kind === 'trade') credit(source, 'TRADE', `Traded with ${target.name} on turn ${turn}`);
+  }
+  for (const { source, mana, count, turn } of stunInvestments(links)) {
+    if (mvp.some(row => row.name === source.name)) {
+      credit(source, 'ACTIVATION', mana + ' mana spent removing ' + count + ' stun counter' +
+        (count === 1 ? '' : 's') + ' on turn ' + turn);
+    }
   }
   // Preserve the damage leaders, with room for one additional card that
   // contributed in multiple ways without dealing player damage.
@@ -1943,7 +1956,7 @@ class GameReviewTracker extends EventEmitter {
       else if (link.kind === 'land') record.landTurns.add(link.turn);
       else {
         const identity = [link.turn, link.kind, link.source.instanceId, link.target.instanceId,
-          link.aura?.instanceId, link.landId, link.victim?.instanceId, link.dealer?.instanceId, link.step];
+          link.aura?.instanceId, link.landId, link.victim?.instanceId, link.dealer?.instanceId, link.step, link.activationId];
         record.links.set(identity.join('/'), link);
       }
     }
@@ -2026,6 +2039,7 @@ class GameReviewTracker extends EventEmitter {
           record.links.set('cast/' + key + '/' + event.turn + '/' + (event.stackId ?? event.faceCard?.name ?? castSource.name), {
             kind: 'cast', turn: event.turn, stateId: event.stateId, source: { name: castSource.name, stableId: key, instanceId: event.stackId },
             face: event.faceCard?.name || null,
+            handId: event.handId || null,
             fromOpeningHand: Boolean(record.openingHandFrozen && event.handId &&
               record.openingHand.some(c => c.instanceId === event.handId && cardKey(c) === key))
           });

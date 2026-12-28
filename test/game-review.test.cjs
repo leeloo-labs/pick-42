@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 13);
+  assert.equal(review.captureVersion, 14);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1900,4 +1900,65 @@ test('explicit creation takes precedence and a cancelled cast cannot claim later
   });
   assert.ok(!cancelled.links.some(l => l.source.name === 'Chorus'));
   assert.ok(!cancelled.postGame.highlights.some(h => h.attackDamage));
+});
+
+function activationReplay(edit) {
+  return supportReplay(edit, require('../fixtures/review-activation.cjs'));
+}
+
+test('targeted toughness reduction requires the same creature, modifier and zero-toughness exit', () => {
+  const line = edit => activationReplay(edit).postGame.highlights.find(h => h.turn === 1)?.text;
+  assert.match(line(), /Shrink gave Reveler -3\/-3.*died/);
+  for (const edit of [
+    s => { s[0].persistentAnnotations.shift(); },
+    s => { s[0].gameObjects[0].toughness = 4; },
+    s => { s[1].annotations[1].affectorId = 29; },
+    s => { s[1].annotations[3].details[0].valueInt32 = [24]; },
+    s => { s[1].annotations[4].details[0].valueString = ['Sacrifice']; }
+  ]) assert.equal(line(edit), undefined);
+});
+
+test('paid stun activations count distinct payments, exclude natural untaps and follow the same attacker', () => {
+  const replay = activationReplay(s => {
+    s[3].annotations.push(s[3].annotations[0]);
+    s.splice(7, 0, s[5], s[6]);
+  });
+  assert.match(replay.postGame.highlights.find(h => h.turn === 2).text, /4 mana on 2 activations.*2 stun counters.*Faerie.*3 combat damage/);
+  assert.match(replay.postGame.contributions.mvp.find(c => c.name === 'Faerie').detail, /4 mana/);
+  const line = edit => activationReplay(edit).postGame.highlights.find(h => h.turn === 2)?.text;
+  assert.doesNotMatch(line(s => { s[7].annotations[0].affectorId = 88; }), /combat damage/);
+  for (const edit of [
+    s => { s[3].annotations.splice(0, 2); },
+    s => { s[3].gameObjects[0].parentId = 22; },
+    s => { s[4].annotations[1].affectedIds = [22]; },
+    s => { s[4].annotations[1].details[0].valueInt32 = [1]; },
+    s => { s[4].annotations.shift(); }
+  ]) assert.match(line(edit), /2 mana on 1 activation/);
+});
+
+test('the opposing Role must fall off the bounced creature and trigger the local life loss', () => {
+  const line = edit => activationReplay(edit).postGame.highlights.find(h => h.text.includes('returned Visitor')).text;
+  assert.match(line(), /Wicked Role.*trigger cost you 1 life/);
+  for (const edit of [
+    s => { s[0].persistentAnnotations[1].affectedIds = [21]; },
+    s => { s[9].annotations[7].details[0].valueString = ['Destroy']; },
+    s => { s[9].diffDeletedPersistentAnnotationIds = [3]; }
+  ]) assert.doesNotMatch(line(edit), /Role/);
+  for (const edit of [
+    s => { s[9].persistentAnnotations = []; },
+    s => { s[9].gameObjects[1].parentId = 24; },
+    s => { s[10].annotations[1].affectedIds = [2]; },
+    s => { s[10].annotations[1].affectorId = 35; }
+  ]) assert.doesNotMatch(line(edit), /cost you/);
+});
+
+test('draw, removal, untap and activation require independent copy-aware evidence and add no damage', () => {
+  const line = edit => activationReplay(edit).postGame.highlights.find(h => h.turn === 5).text;
+  assert.match(line(), /Bounce drew Torch on turn 4.*removed Visitor.*untapped Catapult.*second point/);
+  const other = line(s => { s[12].annotations[0].details[0].valueInt32 = [99]; });
+  assert.doesNotMatch(other, /drew Torch/);
+  assert.match(other, /Torch removed Visitor.*untapped Catapult/);
+  assert.doesNotMatch(line(s => { s[12].persistentAnnotations.pop(); }), /untapped/);
+  assert.doesNotMatch(line(s => { s[15].gameObjects[0].parentId = 21; }), /untapped/);
+  assert.equal(activationReplay().cardsPlayed.reduce((sum, c) => sum + c.playerDamage, 0), 5);
 });

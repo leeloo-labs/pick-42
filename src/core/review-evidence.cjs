@@ -25,6 +25,8 @@ class ReviewEvidence {
     this.roleCounters = new Map();
     this.recovered = new Map();
     this.attachments = new Map();
+    this.bouncedAuras = new Map();
+    this.stunPayments = new Map();
     this.shortfalls = new ShortfallEvidence();
   }
 
@@ -114,6 +116,7 @@ class ReviewEvidence {
       });
     };
     this.captureSpellSupport(update, state, { own, parent, card, number, zone, priorIds, record });
+    this.captureStunPayments(update, state, { parent, card, number, record });
     this.shortfalls.capture(update, state, { battlefield, priorIds, parent, card, number, category, zone,
       triggers: this.triggers, record });
     // Only confirmed assignments count. A tentative block can be undone
@@ -175,8 +178,10 @@ class ReviewEvidence {
           // object in the opponent's hand.
           const victim = state.battlefield.find(c => c.instanceId === previous);
           const spell = Number(a.affectorId);
-          if (creature(victim) && victim.controllerSeatId === seat && victim.ownerSeatId === seat &&
-              own(id)?.stableId === victim.stableId && resolvedTargets(spell).includes(previous)) {
+          const returningOwn = victim?.controllerSeatId === seat && victim.ownerSeatId === seat &&
+            own(id)?.stableId === victim.stableId;
+          const returningEnemy = victim?.controllerSeatId === 3 - seat && victim.ownerSeatId === 3 - seat;
+          if (creature(victim) && (returningOwn || returningEnemy) && resolvedTargets(spell).includes(previous)) {
             for (const [key, attachment] of this.attachments) {
               if (attachment.host !== previous || !update.diffDeletedPersistentAnnotationIds?.includes(key)) continue;
               const aura = state.battlefield.find(c => c.instanceId === attachment.aura && c.controllerSeatId === 3 - seat);
@@ -184,12 +189,16 @@ class ReviewEvidence {
               if (annotations.some(x => has(x, 'ZoneTransfer') && category(x) === 'SBA_UnattachedAura' &&
                   zone(number(x, 'zone_src')) === 'ZoneType_Battlefield' && zone(number(x, 'zone_dest')) === 'ZoneType_Graveyard' &&
                   x.affectedIds?.some(next => priorIds.get(next) === aura.instanceId))) {
-                record('auraReturn', own(spell), victim, { aura: compact(aura), handId: id });
+                if (returningOwn) record('auraReturn', own(spell), victim, { aura: compact(aura), handId: id });
+                else if (origin(spell) && victim.objectType === 'GameObjectType_Card') {
+                  const detail = { aura: compact(aura), role: /\bRole\b/.test(aura.typeLine) };
+                  record('bounceAura', origin(spell), victim, detail);
+                  this.bouncedAuras.set(aura.instanceId, { source: origin(spell), victim, turn, ...detail });
+                }
               }
             }
           }
-          if (creature(victim) && victim.controllerSeatId === 3 - seat && victim.ownerSeatId === 3 - seat
-              && resolvedTargets(spell).includes(previous)) {
+          if (creature(victim) && returningEnemy && resolvedTargets(spell).includes(previous)) {
             if (victim.objectType === 'GameObjectType_Card') record('bounce', origin(spell), victim);
             if (victim.objectType === 'GameObjectType_Token' && annotations.some(x =>
               has(x, 'TokenDeleted') && x.affectedIds?.includes(id))) record('tokenBounce', origin(spell), victim);
@@ -291,6 +300,14 @@ class ReviewEvidence {
       const from = Number(a.affectorId);
       if (has(a, 'ResolutionStart')) resolving = from;
       if (has(a, 'ResolutionComplete')) resolving = null;
+      if (has(a, 'ModifiedLife') && from === resolving && a.affectedIds?.length === 1 &&
+          a.affectedIds[0] === seat && number(a, 'life') < 0) {
+        const lost = this.bouncedAuras.get(parent(from));
+        if (lost?.turn === turn && this.triggers.get(from) === lost.aura.instanceId &&
+            !annotations.some(x => has(x, 'DamageDealt') && x.affectedIds?.includes(seat))) {
+          record('bounceLoss', lost.source, lost.victim, { aura: lost.aura, amount: -number(a, 'life') });
+        }
+      }
       if (has(a, 'CounterAdded') && from === resolving && number(a, 'counter_type') === 172 &&
           number(a, 'transaction_amount') > 0 && a.affectedIds?.length === 1) {
         const id = Number(a.affectedIds[0]);
@@ -337,6 +354,19 @@ class ReviewEvidence {
         const put = this.lands.get(landId);
         const power = number(a, 'power');
         const toughness = number(a, 'toughness');
+        // Zero toughness is a state-based action, distinct from damage
+        // and destruction. Require the targeted modifier and exact exit.
+        if (from === resolving && toughness < 0 && resolvedTargets(from).includes(id)) {
+          const victim = state.battlefield.find(c => c.instanceId === id);
+          const died = annotations.some(x => has(x, 'ZoneTransfer') && category(x) === 'SBA_ZeroToughness' &&
+            zone(number(x, 'zone_src')) === 'ZoneType_Battlefield' && zone(number(x, 'zone_dest')) === 'ZoneType_Graveyard' &&
+            x.affectedIds?.some(next => priorIds.get(next) === id));
+          if (died && creature(victim) && victim.toughness > 0 && victim.toughness + toughness <= 0) {
+            const detail = { move: 'ZeroToughness', power, toughness, before: victim.toughness };
+            if (victim.controllerSeatId === seat) record('removal', opposingSpell(from), victim, detail);
+            else if (victim.controllerSeatId === 3 - seat) record('answer', own(from), victim, { ...detail, pending: pendingTarget(id) });
+          }
+        }
         const trigger = own(this.triggers.get(from));
         const prior = state.battlefield.find(c => c.instanceId === id && c.controllerSeatId === seat);
         if (trigger?.objectType === 'GameObjectType_Card' && resolving === from && parent(from) === id
@@ -353,6 +383,44 @@ class ReviewEvidence {
       const visible = (cards, type) => cards.filter(c => !removed.has(c.instanceId) && zone(c.zoneId) === type);
       state.finalCombat = this.combatSnapshot(state.turn, seat, targetsOf,
         visible(battlefield(), 'ZoneType_Battlefield'), visible(stack(), 'ZoneType_Stack'));
+    }
+  }
+
+  // A stun replacement has its own affector, so follow the enclosing
+  // ability resolution. ManaPaid IDs count actual units, not untap attempts.
+  captureStunPayments(update, state, { parent, card, number, record }) {
+    const seat = state.localSeatId;
+    const turn = state.turn.number;
+    const annotations = update.annotations || [];
+    if (this.paymentTurn !== turn || update.type === 'GameStateType_Full' || update.update === 'GameStateUpdate_Undo') {
+      this.stunPayments.clear();
+      this.paymentTurn = turn;
+    }
+    for (const a of annotations) {
+      if (!has(a, 'UserActionTaken') || a.affectorId !== seat || number(a, 'actiontype') !== 2) continue;
+      for (const id of a.affectedIds || []) {
+        const ability = card(id);
+        const source = state.battlefield.find(c => c.instanceId === parent(id) && c.controllerSeatId === seat);
+        if (!creature(source) || !source.tapped || !/untap this creature/i.test(source.rulesText) ||
+            ability?.objectType !== 'GameObjectType_Ability' || ability.controllerSeatId !== seat) continue;
+        const payments = annotations.filter(p => has(p, 'ManaPaid') && p.affectedIds?.includes(id));
+        const units = new Set(payments.map(p => number({ details: p.details?.filter(d => d.key === 'id') }, 'id')));
+        if (units.size && !units.has(null)) this.stunPayments.set(id, { turn, source: compact(source), mana: units.size });
+      }
+    }
+    let resolving = null;
+    for (const a of annotations) {
+      if (has(a, 'ResolutionStart')) resolving = Number(a.affectorId);
+      if (has(a, 'ResolutionComplete')) {
+        this.stunPayments.delete(resolving);
+        resolving = null;
+      }
+      if (!has(a, 'CounterRemoved') || number(a, 'counter_type') !== 172 || number(a, 'transaction_amount') !== 1) continue;
+      const paid = this.stunPayments.get(resolving);
+      if (paid?.turn !== turn || a.affectedIds?.length !== 1 || a.affectedIds[0] !== paid.source.instanceId ||
+          parent(resolving) !== paid.source.instanceId || !state.battlefield.some(c =>
+            c.instanceId === paid.source.instanceId && c.controllerSeatId === seat && c.tapped)) continue;
+      record('paidStun', paid.source, paid.source, { activationId: resolving, mana: paid.mana });
     }
   }
 
