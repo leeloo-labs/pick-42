@@ -243,9 +243,42 @@ function shortfallPlay(link, review, seat, add) {
     '.' + (rats ? ' You could attack with ' + rats + (rats === 1 ? ' Rat.' : ' Rats.') : '');
 }
 
+// Keep each battlefield incarnation separate. A second copy, or the same
+// card recast after a zone change, does not inherit earlier targeting.
+function targetedPlays(links, damage, seat, add) {
+  const groups = new Map();
+  for (const link of links.filter(l => ['stun', 'toLibrary'].includes(l.kind))) {
+    const id = link.target.instanceId;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(link);
+  }
+  for (const [id, group] of groups) {
+    const target = group[0].target.name;
+    const stuns = group.filter(l => l.kind === 'stun');
+    const moved = group.find(l => l.kind === 'toLibrary');
+    const lines = [];
+    if (stuns.length) {
+      const names = new Set(stuns.map(l => l.source.name));
+      const count = total(stuns);
+      const spells = names.size === 1 && stuns.length > 1
+        ? stuns.length + ' casts of ' + stuns[0].source.name : join(stuns.map(l => l.source.name));
+      lines.push('On turn' + (stuns.length > 1 ? 's ' : ' ') + join(stuns.map(l => l.turn)) + ', ' +
+        spells + ' put ' + count + ' stun counter' + (count === 1 ? '' : 's') + ' on ' + target + '.');
+    }
+    if (moved) {
+      const hits = damage.filter(e => e.sourceCard?.instanceId === id && e.stateId < moved.stateId &&
+        dealtBy(e, seat) && hitsPlayer(e, 3 - seat));
+      lines.push((hits.length ? target + ' dealt ' + total(hits) + ' to your opponent before ' : '') +
+        moved.source.name + ' put ' + (hits.length ? 'it' : target) + ' into your library.');
+    }
+    add(group.at(-1).turn, lines.join(' '));
+  }
+}
+
 function interactionPlays(review, seat, defense, add) {
   const links = review.links || [];
   const casts = links.filter(l => l.kind === 'cast');
+  targetedPlays(links, review.damageEvents || [], seat, add);
   if (defense) {
     const d = defense;
     const lines = ['You had ' + d.blockers + ' legal blocker' + (d.blockers === 1 ? '' : 's') +
@@ -267,6 +300,21 @@ function interactionPlays(review, seat, defense, add) {
     const { source, target, turn, kind } = link;
     if (kind === 'shortfall') shortfallPlay(link, review, seat, add);
     if (kind === 'counter') add(turn, source.name + ' countered ' + target.name + '.');
+    if (kind === 'attackCounter') {
+      const boost = links.find(l => l.kind === 'castBoost' && l.source.instanceId === source.instanceId &&
+        l.target.instanceId === target.instanceId && l.stateId < link.stateId && l.turn === turn && l.after === link.before);
+      const hits = links.filter(l => l.kind === 'counterHit' && l.token.instanceId === link.token.instanceId &&
+        l.counterTurn === turn && l.target.instanceId === target.instanceId && l.stateId > link.stateId)
+        .map(l => review.damageEvents?.find(e => e.sourceCard?.instanceId === target.instanceId &&
+          e.stateId === l.stateId && hitsPlayer(e, 3 - seat) && dealtBy(e, seat))).filter(Boolean);
+      const start = boost ? 'Casting ' + source.name + ' raised ' + target.name + ' from ' + boost.before +
+        ' to ' + boost.after + ' power. The ' : source.name + '’s ';
+      const turns = [...new Set(hits.map(h => h.turn))];
+      const finish = hits.length ? ' With the counter, ' + target.name + ' dealt ' + total(hits) +
+        ' to your opponent on turn' + (turns.length > 1 ? 's ' : ' ') + join(turns) + '.' : '';
+      add(turn, start + link.token.name + ' Role added a +1/+1 counter when ' +
+        (boost ? 'it' : target.name) + ' attacked, bringing it to ' + link.after + ' power.' + finish);
+    }
     if (kind === 'auraReturn') {
       const returned = links.find(l => l.kind === 'return' && l.source.instanceId === source.instanceId &&
         l.target.instanceId === link.handId && l.stateId === link.stateId);
@@ -295,6 +343,8 @@ function interactionPlays(review, seat, defense, add) {
           (recast.turn === turn ? 'that turn' : 'on turn ' + recast.turn) : '') + '.');
     }
     if (kind === 'castBoost' && casts.some(c => c.turn === turn && c.source.instanceId === source.instanceId)) {
+      if (links.some(l => l.kind === 'attackCounter' && l.turn === turn && l.source.instanceId === source.instanceId &&
+          l.target.instanceId === target.instanceId && l.stateId > link.stateId && l.before === link.after)) continue;
       const hit = (review.damageEvents || []).find(e => e.turn === turn && e.stateId > link.stateId
         && e.sourceCard?.instanceId === target.instanceId && hitsPlayer(e, 3 - seat) && dealtBy(e, seat)
         && ['First-strike damage', 'Combat damage'].includes(e.step));
@@ -308,6 +358,32 @@ function interactionPlays(review, seat, defense, add) {
       }
     }
   }
+}
+
+// Report the final attack only when recorded combat hits reconcile both
+// life snapshots. A concession at positive life isn't lethal damage.
+function heldTokenFinish(review, seat, group, hits, add) {
+  const { source, target, turn } = group[0];
+  if (!review.won || review.result?.reason !== 'Concede' || review.turns !== turn + 1 || turn < 6) return false;
+  const cast = review.links.find(l => l.kind === 'cast' && l.turn === turn && l.source.instanceId === source.instanceId);
+  if (!cast?.fromOpeningHand || cast.face || !hits.every(h => h.turn === turn &&
+      h.tokenCreator?.instanceId === source.instanceId && ['Combat damage', 'First-strike damage'].includes(h.step))) return false;
+  const before = review.gameTrajectory?.find(t => t.gameTurn === turn - 1)?.opponent?.life;
+  const after = review.gameTrajectory?.find(t => t.gameTurn === turn);
+  const combat = review.damageEvents.filter(e => e.turn === turn && dealtBy(e, seat) && hitsPlayer(e, 3 - seat)
+    && ['Combat damage', 'First-strike damage'].includes(e.step));
+  if (after?.activeSeatId !== seat || !(after.opponent?.life > 0) || before - total(combat) !== after.opponent.life ||
+      review.gameTrajectory.at(-1)?.opponent?.life !== after.opponent.life) return false;
+  const others = combat.filter(h => !hits.includes(h));
+  const otherNames = [...new Set(others.map(e => e.sourceCard.name))];
+  const count = new Set(hits.map(h => h.sourceCard.instanceId)).size;
+  const extra = others.length ? ' and ' + join(otherNames) + ' dealt ' + total(others) : '';
+  const play = add(turn, 'You held ' + source.name + ' from your opening hand until turn ' + turn + '. Its ' + count +
+    ' ' + target.name + (count === 1 ? ' token' : ' tokens') + ' dealt ' + total(hits) + extra +
+    '. The attack took your opponent from ' + before + ' to ' + after.opponent.life +
+    ' life. They conceded on turn ' + review.turns + '.');
+  play.attackDamage = total(combat);
+  return true;
 }
 
 function reviewHighlights(review, seat, finish = winningFinish(review), defense = null) {
@@ -376,6 +452,7 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
     }
     const hits = damage.filter(e => ids.has(e.sourceCard?.instanceId) && dealtBy(e, seat) && hitsPlayer(e, 3 - seat));
     if (!hits.length) continue;
+    if (heldTokenFinish(review, seat, group, hits, add)) continue;
     const draws = links.filter(l => l.kind === 'draw' && l.source.instanceId === source.instanceId && l.turn === turn).length;
     const cast = graveCasts.get(source.instanceId);
     if (cast?.turn === turn && ids.size === 1 && !draws) {

@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 12);
+  assert.equal(review.captureVersion, 13);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1826,4 +1826,78 @@ test('the trade highlight requires both hits on the same blocking pair to name d
   ] }, 1, {}).map(h => h.text).join(' ');
   assert.match(line(25), /Trick gave Giant double strike.*4 to Puff.*4 in regular combat/);
   assert.doesNotMatch(line(27), /double strike/);
+});
+
+function heldReplay(edit) {
+  return supportReplay(edit, require('../fixtures/review-held-tokens.cjs'));
+}
+
+test('public parent IDs recover one held cast and independent Rat hits across a missed resolution', () => {
+  const review = heldReplay(s => s.splice(15, 0, s[13], s[14]));
+  const song = review.cardsPlayed.find(c => c.name === 'Chorus');
+  assert.equal(song.quantity, 1);
+  assert.equal(song.tokenPlayerDamage, 3);
+  assert.equal(review.cardsPlayed.reduce((n, c) => n + c.playerDamage, 0), 11);
+  assert.equal(review.links.filter(l => l.kind === 'cast' && l.source.name === 'Chorus').length, 1);
+  assert.equal(review.links.filter(l => l.kind === 'token' && l.source.name === 'Chorus').length, 3);
+  assert.equal(review.gameTrajectory.at(-1).you.hand, 0);
+  assert.equal(review.gameTrajectory.at(-1).you.creatures, 4);
+  assert.match(review.postGame.highlights.at(-1).text, /held Chorus.*opening hand.*turn 6.*3 Rat tokens dealt 3.*Mage dealt 4.*8 to 1.*conceded on turn 7/);
+  assert.equal(review.postGame.turningPoint.detected, false);
+});
+
+test('wrong parents, card groups, ownership and zones cannot supply missing token credit', () => {
+  for (const patch of [{ parentId: 49 }, { objectSourceGrpId: 999 }, { ownerSeatId: 2 },
+    { controllerSeatId: 2 }, { zoneId: 12 }, { type: 'GameObjectType_Card' }]) {
+    const review = heldReplay(s => s[13].gameObjects.slice(0, 3).forEach(o => Object.assign(o, patch)));
+    assert.ok(!review.links.some(l => l.source.name === 'Chorus'), JSON.stringify(patch));
+    assert.ok(!review.cardsPlayed.some(c => c.name === 'Chorus'));
+  }
+});
+
+test('a second copy, mismatched life totals or a different result cannot establish a held finisher', () => {
+  for (const change of [
+    s => { s[0].gameObjects[2].instanceId = s[0].zones[2].objectInstanceIds[0] = 99; },
+    s => { s[14].players[0].lifeTotal = 2; },
+    s => { s[15].gameInfo.results[0].winningTeamId = 2; }
+  ]) {
+    const text = heldReplay(change).postGame.highlights.map(h => h.text).join(' ');
+    assert.doesNotMatch(text, /held Chorus/);
+    assert.match(text, /3 Rat tokens that dealt 3/);
+  }
+});
+
+test('stun and library spells are grouped only on the targeted battlefield instance', () => {
+  const lines = edit => heldReplay(edit).postGame.highlights.map(h => h.text).join(' ');
+  assert.match(lines(), /turns 1 and 3.*2 casts of Freeze put 6 stun counters on Launcher.*Motes put Launcher into your library/);
+  assert.doesNotMatch(lines(s => { s[1].persistentAnnotations = []; }), /2 casts of Freeze/);
+  assert.doesNotMatch(lines(s => { s[4].annotations[1].details[0].valueInt32 = [1]; }), /2 casts of Freeze/);
+  assert.doesNotMatch(lines(s => { s[10].persistentAnnotations = []; }), /Motes/);
+});
+
+test('attack Role requires the attached ability, counter, power delta and continued effect', () => {
+  const lines = edit => heldReplay(edit).postGame.highlights.map(h => h.text).join(' ');
+  assert.match(lines(), /Young Hero Role.*\+1\/\+1 counter.*Mage dealt 8.*turns 4 and 6/);
+  assert.doesNotMatch(lines(s => { s[12].diffDeletedPersistentAnnotationIds = [72]; }), /Mage dealt 8/);
+  for (const change of [
+    s => { s[6].persistentAnnotations.shift(); },
+    s => { s[7].gameObjects[1].grpId++; },
+    s => { s[8].diffDeletedPersistentAnnotationIds = [71]; },
+    s => { s[8].gameObjects[0].power = 3; },
+    s => { s[7].persistentAnnotations = []; }
+  ]) assert.doesNotMatch(lines(change), /Young Hero Role/);
+});
+
+test('explicit creation takes precedence and a cancelled cast cannot claim later tokens', () => {
+  const { annotate } = require('../fixtures/review-support.cjs');
+  const normal = heldReplay(s => {
+    s[13].annotations = [annotate('ResolutionStart', 50, 50), ...[51, 52, 53].map(id => annotate('TokenCreated', 50, id))];
+  });
+  assert.equal(normal.links.filter(l => l.kind === 'token' && l.source.name === 'Chorus').length, 3);
+  assert.equal(normal.postGame.highlights.at(-1).attackDamage, 7);
+  const cancelled = heldReplay(s => {
+    s.splice(13, 0, { update: 'GameStateUpdate_Undo', prevGameStateId: 12 });
+  });
+  assert.ok(!cancelled.links.some(l => l.source.name === 'Chorus'));
+  assert.ok(!cancelled.postGame.highlights.some(h => h.attackDamage));
 });

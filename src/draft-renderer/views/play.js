@@ -294,7 +294,10 @@ function renderReview() {
       option.prepend(element('strong', '', 'Possible sequence · '));
       detail.append(option);
     }
-    if (gameShape.tier === 'controlled' && turn === analysis.defense?.turn) {
+    const finish = lines.find(line => line.attackDamage > 0);
+    if (finish) {
+      detail.prepend(element('strong', '', finish.attackDamage + '-damage attack · '));
+    } else if (gameShape.tier === 'controlled' && turn === analysis.defense?.turn) {
       detail.prepend(element('strong', '', 'Life as a resource · '));
     }
     row.append(element('strong', '', 'Turn ' + turn), detail);

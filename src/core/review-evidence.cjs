@@ -21,6 +21,8 @@ class ReviewEvidence {
     this.untaps = new Map();
     this.activations = new Map();
     this.roles = new Map();
+    this.attackRoles = new Map();
+    this.roleCounters = new Map();
     this.recovered = new Map();
     this.attachments = new Map();
     this.shortfalls = new ShortfallEvidence();
@@ -149,6 +151,12 @@ class ReviewEvidence {
       for (const id of (a.affectedIds || []).map(Number)) {
         const previous = priorIds.get(id);
         const caster = Number(a.affectorId);
+        if (move === 'Put' && from === 'ZoneType_Battlefield' && to === 'ZoneType_Library' &&
+            resolvedTargets(caster).includes(previous)) {
+          const victim = state.battlefield.find(c => c.instanceId === previous && c.controllerSeatId === seat &&
+            c.ownerSeatId === seat && c.objectType === 'GameObjectType_Card');
+          if (creature(victim)) record('toLibrary', opposingSpell(caster), victim);
+        }
         if (move === 'Countered' && from === 'ZoneType_Stack' && to && to !== from &&
             resolvedTargets(caster).includes(previous) &&
             annotations.some(x => has(x, 'ResolutionStart') && x.affectorId === caster)) {
@@ -283,6 +291,15 @@ class ReviewEvidence {
       const from = Number(a.affectorId);
       if (has(a, 'ResolutionStart')) resolving = from;
       if (has(a, 'ResolutionComplete')) resolving = null;
+      if (has(a, 'CounterAdded') && from === resolving && number(a, 'counter_type') === 172 &&
+          number(a, 'transaction_amount') > 0 && a.affectedIds?.length === 1) {
+        const id = Number(a.affectedIds[0]);
+        const victim = state.battlefield.find(c => c.instanceId === id && c.controllerSeatId === seat && c.ownerSeatId === seat);
+        const spell = opposingSpell(from);
+        if (creature(victim) && resolvedTargets(from).includes(id) && /\bstun counters?\b/i.test(spell?.rulesText)) {
+          record('stun', spell, victim, { amount: number(a, 'transaction_amount') });
+        }
+      }
       if (has(a, 'DamageDealt') && resolving && a.affectedIds?.length === 1) {
         const victimId = Number(a.affectedIds[0]);
         const targets = resolvedTargets(resolving);
@@ -349,6 +366,16 @@ class ReviewEvidence {
       this.untaps.clear();
       this.activations.clear();
     }
+    const expired = id => update.diffDeletedPersistentAnnotationIds?.includes(id) ||
+      (update.type === 'GameStateType_Full' && !persistent.some(p => p.id === id));
+    for (const [id, role] of this.attackRoles) {
+      if (expired(role.effect) || expired(role.attachment)) this.attackRoles.delete(id);
+    }
+    // The counter outlives the Aura. Follow its own modifier until it
+    // disappears, independently of the temporary spell boost.
+    for (const [id, counter] of this.roleCounters) {
+      if (expired(counter.effect)) this.roleCounters.delete(id);
+    }
     // Attribute a power change only when creation, attachment, a continuous
     // modifier and the observed stat change all agree on the same objects.
     for (const a of annotations) {
@@ -360,6 +387,13 @@ class ReviewEvidence {
         const target = attached?.affectedIds?.[0];
         const effect = persistent.find(p => has(p, 'ModifiedPower') && p.affectorId === id && p.affectedIds?.includes(target));
         const old = before(target);
+        const grant = persistent.find(p => has(p, 'AddAbility') && p.affectorId === id && p.affectedIds?.includes(target));
+        if (spell && own(id) && creature(old) && own(target) && attached?.id != null && grant?.id != null &&
+            token.objectType === 'GameObjectType_Token' && /\bRole\b/.test(token.typeLine) &&
+            /Whenever this creature attacks.*put a \+1\/\+1 counter on it/i.test(token.rulesText) && number(grant, 'grpid')) {
+          this.attackRoles.set(target, { source: compact(spell), token: compact(token), ability: number(grant, 'grpid'),
+            effect: grant.id, attachment: attached.id });
+        }
         if (!spell || !own(id) || !creature(old) || !own(target) || !effect || effect.id == null
             || !/\bRole\b/i.test(token.typeLine) || token.objectType !== 'GameObjectType_Token'
             || !/Enchanted creature gets \+1\/\+1/i.test(token.rulesText)
@@ -379,6 +413,20 @@ class ReviewEvidence {
       if (has(a, 'ResolutionComplete')) resolving = null;
       if (a.affectedIds?.length !== 1) continue;
       const id = Number(a.affectedIds[0]);
+      if (has(a, 'CounterAdded') && from === resolving && number(a, 'counter_type') === 1 &&
+          number(a, 'transaction_amount') === 1 && parent(from) === id && this.triggers.get(from) === id) {
+        const role = this.attackRoles.get(id);
+        const old = before(id);
+        const current = card(id);
+        const effect = persistent.find(p => has(p, 'Counter') && has(p, 'ModifiedPower') && has(p, 'ModifiedToughness') &&
+          p.affectedIds?.includes(id) && number(p, 'counter_type') === 1);
+        if (role && before(role.token.instanceId) && role.ability === card(from)?.grpId && effect?.id != null &&
+            this.attackers.has(id) && Number.isFinite(old?.power) && Number.isFinite(old?.toughness) &&
+            current?.power === old.power + 1 && current.toughness === old.toughness + 1) {
+          this.roleCounters.set(id, { ...role, effect: effect.id, turn });
+          record('attackCounter', role.source, old, { token: role.token, before: old.power, after: current.power });
+        }
+      }
       if (has(a, 'ZoneTransfer') && zone(number(a, 'zone_src')) === 'ZoneType_Battlefield') {
         const role = this.roles.get(priorIds.get(id));
         if (role) {
@@ -415,6 +463,10 @@ class ReviewEvidence {
         this.activations.delete(resolving);
       }
       if (!['First-strike damage', 'Combat damage'].includes(state.turn.step) || number(a, 'type') !== 1) continue;
+      const counter = this.roleCounters.get(from);
+      if (counter && before(from).power === number(a, 'damage')) {
+        record('counterHit', counter.source, before(from), { token: counter.token, step: state.turn.step, counterTurn: counter.turn });
+      }
       for (const role of this.roles.values()) {
         if (role.active && role.creature.instanceId === from && before(role.token.instanceId)
             && before(from).power === number(a, 'damage')) {

@@ -9,7 +9,7 @@ const { winningFinish, reviewHighlights } = require('./review-highlights.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 12;
+const CAPTURE_VERSION = 13;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -551,6 +551,14 @@ function contributionAnalysis(review) {
     if (kind === 'tokenBounce') credit(source, 'TOKEN REMOVAL', 'Removed a ' + target.name + ' token on turn ' + turn);
     if (kind === 'answer' && link.pending) credit(source, 'RESPONSE', 'Removed ' + target.name + ' in response to ' + link.pending.name);
     if (kind === 'roleHit') credit(source, 'ROLE', '+1/+1 on ' + target.name + ' during combat on turn ' + turn);
+    if (kind === 'attackCounter') {
+      credit(source, 'ROLE', link.token.name + ' put a +1/+1 counter on ' + target.name + ' on turn ' + turn);
+      credit(target, 'COUNTER', 'Received a +1/+1 counter from ' + source.name + '’s ' + link.token.name + ' Role');
+    }
+    if (kind === 'counterHit') credit(source, 'ROLE', 'Counter in place when ' + target.name + ' hit on turn ' + turn);
+    if (kind === 'stun') credit(target, 'TARGETED', source.name + ' added ' + link.amount +
+      ' stun counter' + (link.amount === 1 ? '' : 's') + ' on turn ' + turn);
+    if (kind === 'toLibrary') credit(target, 'TARGETED', source.name + ' put it into your library on turn ' + turn);
     if (kind === 'roleLoss') credit(source, 'ROLE', target.name + ' caused ' + link.amount + ' life loss on turn ' + turn);
     if (kind === 'trade') credit(source, 'TRADE', `Traded with ${target.name} on turn ${turn}`);
   }
@@ -2017,7 +2025,9 @@ class GameReviewTracker extends EventEmitter {
           const key = cardKey(castSource);
           record.links.set('cast/' + key + '/' + event.turn + '/' + (event.stackId ?? event.faceCard?.name ?? castSource.name), {
             kind: 'cast', turn: event.turn, stateId: event.stateId, source: { name: castSource.name, stableId: key, instanceId: event.stackId },
-            face: event.faceCard?.name || null
+            face: event.faceCard?.name || null,
+            fromOpeningHand: Boolean(record.openingHandFrozen && event.handId &&
+              record.openingHand.some(c => c.instanceId === event.handId && cardKey(c) === key))
           });
           const current = record.playedCards.get(key) || {
             card: clone(castSource),

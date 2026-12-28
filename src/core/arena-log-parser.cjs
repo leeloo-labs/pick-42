@@ -103,6 +103,7 @@ class ArenaLogParser extends EventEmitter {
     this.reviewEvidence = new ReviewEvidence();
     this.damageKeys = new Set();
     this.pendingCasts = new Map();
+    this.tokenSpells = new Map();
     this.mulliganResponses = new Set();
     this.redraws = 0;
     this.keptAfter = null;
@@ -309,6 +310,7 @@ class ArenaLogParser extends EventEmitter {
       for (const [id, pending] of this.pendingCasts) {
         if (pending.event.stateId <= update.prevGameStateId) continue;
         this.pendingCasts.delete(id);
+        this.tokenSpells.delete(id);
         this.objects.delete(id);
         this.objectRoots.delete(id);
         this.abilityParents.delete(id);
@@ -555,6 +557,7 @@ class ArenaLogParser extends EventEmitter {
         }
       }
     }
+    this.#recoverSpellTokens(update, annotations, own, link);
     this.reviewEvidence.capture(update, this.state, {
       own, origin,
       zone: id => this.zones.get(id)?.type,
@@ -623,6 +626,52 @@ class ArenaLogParser extends EventEmitter {
     }
   }
 
+  #confirmCast(id) {
+    const pending = this.pendingCasts.get(id);
+    if (!pending) return;
+    this.pendingCasts.delete(id);
+    this.#addEvent(pending.event);
+    this.state.reviewEvents.push(...pending.links);
+  }
+
+  // A missing resolution batch can leave the cast pending. Public tokens
+  // still identify the exact stack object AND its card group. Never match
+  // by token name or proximity to a cast. Explicit creation takes priority.
+  #recoverSpellTokens(update, annotations, own, link) {
+    if (!this.tokenSpells.size || update.update === 'GameStateUpdate_Undo') return;
+    const explicit = new Set(annotations.filter(a => [a.type].flat().includes('AnnotationType_TokenCreated'))
+      .flatMap(a => a.affectedIds || []));
+    for (const obj of update.gameObjects || []) {
+      const { instanceId: id, parentId } = obj;
+      const cast = this.tokenSpells.get(parentId);
+      if (!cast || cast.turn !== this.state.turn.number || obj.type !== 'GameObjectType_Token' ||
+          obj.objectSourceGrpId !== cast.grpId || obj.controllerSeatId !== this.state.localSeatId ||
+          obj.ownerSeatId !== this.state.localSeatId || explicit.has(id) || this.tokenOrigins.has(id) ||
+          update.diffDeletedInstanceIds?.includes(id)) continue;
+      const board = this.zones.get(obj.zoneId);
+      const creator = own(parentId);
+      const token = own(id);
+      if (board?.type !== 'ZoneType_Battlefield' || creator?.grpId !== cast.grpId ||
+          creator.objectType !== 'GameObjectType_Card' || !token) continue;
+      const listed = board.objectInstanceIds?.includes(id);
+      if (!listed && update.zones?.some(z => z.zoneId === obj.zoneId)) continue;
+      this.#confirmCast(parentId);
+      this.tokenOrigins.set(id, creator);
+      link('token', creator, token);
+      // Restore only observed membership when the battlefield diff was
+      // skipped. Never reconstruct payments, missing draws or hidden zones.
+      if (!listed) (board.objectInstanceIds ||= []).push(id);
+      for (const zone of this.zones.values()) {
+        if (zone.type === 'ZoneType_Stack' && !update.zones?.some(z => z.zoneId === zone.zoneId)) {
+          zone.objectInstanceIds = zone.objectInstanceIds?.filter(value => value !== parentId);
+        }
+        if (zone.type === 'ZoneType_Hand' && zone.ownerSeatId === this.state.localSeatId && cast.handId) {
+          zone.objectInstanceIds = zone.objectInstanceIds?.filter(value => value !== cast.handId);
+        }
+      }
+    }
+  }
+
   #applyCasts(annotations, update) {
     // Casts are announced by zone-transfer annotations. Emitting them as events
     // matters because a cast that is countered within one log batch never
@@ -645,8 +694,19 @@ class ArenaLogParser extends EventEmitter {
       const faceCard = direct?.grpId && rootObject?.grpId && Number(direct.grpId) !== Number(rootObject.grpId)
         ? this.#cardForObject(direct)
         : null;
+      const change = annotations.find(a => [a.type].flat().includes('AnnotationType_ObjectIdChanged') &&
+        this.#annotationNumber(a, ['new_id']) === castId);
+      const handId = change && this.zones.get(this.#annotationNumber(annotation, ['zone_src']))?.type === 'ZoneType_Hand'
+        ? this.#annotationNumber(change, ['orig_id']) : null;
+      const spell = faceCard || sourceCard;
+      this.tokenSpells.delete(castId);
+      if (spell?.ownerSeatId === this.state.localSeatId && spell.grpId &&
+          /\b(Instant|Sorcery)\b/.test(spell.typeLine) && /\bcreate\b.*\btokens?\b/i.test(spell.rulesText)) {
+        this.tokenSpells.set(castId, { turn: this.state.turn.number, grpId: spell.grpId, handId });
+      }
       const event = {
         kind: 'cast',
+        handId,
         stateId: update.gameStateId,
         stackId: castId,
         title: sourceCard?.name ? `${sourceCard.name} cast` : 'A spell was cast',
@@ -664,11 +724,7 @@ class ArenaLogParser extends EventEmitter {
       const action = types.includes('AnnotationType_UserActionTaken');
       if (!action && !types.includes('AnnotationType_ResolutionStart')) continue;
       for (const id of action ? (a.affectedIds || []).map(Number) : [Number(a.affectorId)]) {
-        const pending = this.pendingCasts.get(id);
-        if (!pending) continue;
-        this.pendingCasts.delete(id);
-        this.#addEvent(pending.event);
-        this.state.reviewEvents.push(...pending.links);
+        this.#confirmCast(id);
       }
     }
   }
