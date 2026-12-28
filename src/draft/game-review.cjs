@@ -9,7 +9,7 @@ const { winningFinish, reviewHighlights } = require('./review-highlights.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 10;
+const CAPTURE_VERSION = 11;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -45,12 +45,13 @@ function hasConditionalCostReduction(card) {
 // Match each colored pip to a distinct source. Reassign flexible sources
 // when a later pip has fewer options. Deck estimates have only color totals,
 // while a recorded board identifies each individual dual land.
-function missingPips(card, sources, lands) {
+function missingPips(card, sources, lands, treasures = 0) {
   const profile = manaProfile(card);
   const costs = profile.fixedColors.flatMap(color => Array(profile.fixedPips[color]).fill([color]))
     .concat(profile.hybridGroups);
   const options = lands ? lands.map(cardColors)
     : COLORS.flatMap(color => Array.from({ length: Math.min(costs.length, Number(sources[color]) || 0) }, () => [color]));
+  for (let i = 0; i < treasures; i++) options.push(COLORS);
   const paid = new Map();
   function assign(pip, visited) {
     for (const [index, colors] of options.entries()) {
@@ -541,6 +542,8 @@ function contributionAnalysis(review) {
       credit(source, 'LAND RECOVERY', `Recovered ${target.name} on turn ${turn}` + (played ? ', played that turn' : ''));
     }
     if (kind === 'bounce') credit(source, 'BOUNCE', `Returned ${target.name} to hand on turn ${turn}`);
+    if (kind === 'tokenBounce') credit(source, 'TOKEN REMOVAL', 'Removed a ' + target.name + ' token on turn ' + turn);
+    if (kind === 'answer' && link.pending) credit(source, 'RESPONSE', 'Removed ' + target.name + ' in response to ' + link.pending.name);
     if (kind === 'roleHit') credit(source, 'ROLE', '+1/+1 on ' + target.name + ' during combat on turn ' + turn);
     if (kind === 'roleLoss') credit(source, 'ROLE', target.name + ' caused ' + link.amount + ' life loss on turn ' + turn);
     if (kind === 'trade') credit(source, 'TRADE', `Traded with ${target.name} on turn ${turn}`);
@@ -785,7 +788,67 @@ function largestMultiBlock(review) {
   return best?.count >= 2 ? best : null;
 }
 
-function gameShapeAnalysis(review, dominance = dominanceAnalysis(review)) {
+// Retrospective evidence only. A card held at blocks earns credit when that
+// physical copy subsequently answered one of those exact attackers.
+function defenseAnalysis(review) {
+  const seat = inferredLocalSeatId(review);
+  if (!seat || review.status !== 'complete') return null;
+  const links = review.links || [];
+  const damage = review.damageEvents || [];
+  const timeline = review.gameTrajectory || [];
+  const candidates = [];
+  for (const window of review.defenses || []) {
+    const { turn, life, attackers, blockers, retained, hand, lands, treasures } = window;
+    if (!attackers?.length || !blockers?.length || !retained?.length || !hand || !lands || !treasures) continue;
+    const end = timeline.find(t => t.gameTurn === turn);
+    if (end?.activeSeatId !== 3 - seat || !(end.you?.life > 0)) continue;
+    const hits = damage.filter(e => e.turn === turn && e.stateId > window.stateId && e.amount > 0
+      && e.affectedIds?.includes(seat) && ['First-strike damage', 'Combat damage'].includes(e.step)
+      && e.sourceCard?.blockState === 'BlockState_Unblocked'
+      && attackers.some(a => a.instanceId === e.sourceCard.instanceId));
+    const taken = hits.reduce((n, e) => n + e.amount, 0);
+    if (taken < 5 || life - taken !== end.you.life || new Set(hits.map(h => h.sourceCard.instanceId)).size !== attackers.length) continue;
+    // Restrict the estimate to basics and explicit, unconditional tap abilities.
+    // A fetch land or an unrecognized utility land isn't free generic mana.
+    const sources = lands.flatMap(land => {
+      if (Object.values(COLOR_NAMES).includes(land.name)) return [land];
+      const lines = (land.rulesText || '').split('\n').filter(line =>
+        /^\{T\}: Add \{[WUBRGC]\}(?:(?:,? (?:or )?)\{[WUBRGC]\})*\.$/.test(line));
+      return lines.length ? [{ ...land, rulesText: lines.join('\n') }] : [];
+    });
+    const answers = [];
+    for (const link of links) {
+      if (!['answer', 'tokenBounce', 'bounce'].includes(link.kind) || link.turn <= turn || link.turn > turn + 2
+          || !attackers.some(a => a.instanceId === link.target.instanceId)) continue;
+      const cast = links.find(l => l.kind === 'cast' && l.turn === link.turn && l.source.instanceId === link.source.instanceId);
+      const held = cast && hand.find(c => cardKey(c) === cast.source.stableId);
+      if (!held || answers.some(a => a.victim === link.target.instanceId)) continue;
+      const instant = !cast.face && /\bInstant\b/.test(held.typeLine)
+        && /^(?:\{(?:\d+|[WUBRG](?:\/[WUBRG])?)\})+$/.test(held.manaCost);
+      const cost = instant && manaValue(held.manaCost);
+      answers.push({ name: link.source.name, victim: link.target.instanceId, turn: link.turn,
+        instantMana: Boolean(cost && sources.length + treasures.length >= cost && !missingPips(held, {}, sources, treasures.length).length),
+        manaCost: held.manaCost, stableId: held.stableId });
+    }
+    if (!answers.length) continue;
+    const distinct = [...new Map(answers.map(a => [a.stableId, a])).values()];
+    const instants = distinct.filter(a => a.instantMana);
+    const combined = { manaCost: instants.map(a => a.manaCost).join('') };
+    const competing = instants.length === 2 && (manaValue(combined.manaCost) > sources.length + treasures.length
+      || missingPips(combined, {}, sources, treasures.length).length > 0);
+    const hitBack = damage.find(e => e.turn === turn + 1 && e.amount > 0 && e.affectedIds?.includes(3 - seat)
+      && e.sourceCard?.controllerSeatId === seat && retained.some(c => c.instanceId === e.sourceCard.instanceId));
+    candidates.push({
+      turn, life, remaining: end.you.life, taken, attackers: attackers.length, blockers: blockers.length,
+      retained: retained.map(c => c.name), answered: answers.length, answeredBy: Math.max(...answers.map(a => a.turn)), spells: distinct.map(a => a.name),
+      untappedLands: sources.length, treasures: treasures.length, instantMana: instants.map(a => a.name), competing,
+      hitBack: hitBack ? { name: hitBack.sourceCard.name, amount: hitBack.amount } : null
+    });
+  }
+  return candidates.sort((a, b) => b.answered - a.answered || b.taken - a.taken)[0] || null;
+}
+
+function gameShapeAnalysis(review, dominance = dominanceAnalysis(review), defense = defenseAnalysis(review)) {
   const trajectory = (review?.gameTrajectory || []).filter((snapshot) => snapshot?.you && snapshot?.opponent);
   if (review?.status === 'recording' || trajectory.length < 10) {
     return {
@@ -820,6 +883,24 @@ function gameShapeAnalysis(review, dominance = dominanceAnalysis(review)) {
     && ((contestedRate >= 0.5 && leadChanges >= 2 && minimumScore <= -2.5 && maximumScore >= 2.5)
       || (contestedRate >= 0.4 && bothUnderPressure && leadChanges >= 1));
   const multiBlock = largestMultiBlock(review);
+
+  // Distinguish a low life total from a reversal. Require sustained earlier
+  // control, a demonstrated answer sequence and a retained threat. A win,
+  // a hand full of spells or a single unblocked hit alone is insufficient.
+  const before = defense ? trajectory.filter(t => t.gameTurn >= 2 && t.gameTurn < defense.turn) : [];
+  if (review.won && defense?.remaining <= 8 && defense.hitBack && defense.spells.length >= 2
+      && defense.answered === defense.attackers && defense.retained.length === defense.blockers
+      && defense.instantMana.length && before.length >= 4 && before.filter(t => controlScore(t) >= 2).length >= before.length * 0.6
+      && dominance.final?.powerLead > 0
+      && trajectory.at(-1).opponent.creatures === 0
+      && review.turns - defense.turn <= 4 && trajectory.every(t => t.gameTurn <= defense.turn || t.you.life >= defense.remaining)) {
+    return {
+      available: true, tier: 'controlled', label: 'CONTROLLED', headline: 'Controlled win under life pressure',
+      detail: 'You went from ' + defense.life + ' to ' + defense.remaining + ' life on turn ' + defense.turn +
+        '. Cards already in hand answered all ' + defense.answered + ' attackers over the next two turns. ' +
+        defense.hitBack.name + ' dealt ' + defense.hitBack.amount + ' on your next turn.'
+    };
+  }
 
   if (close) {
     const combatDetail = multiBlock?.count >= 3
@@ -1512,7 +1593,8 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
   const drawQuality = drawQualityAnalysis(review, seventeenLands);
   const contributions = contributionAnalysis(review);
   const dominance = dominanceAnalysis(review);
-  const gameShape = gameShapeAnalysis(review, dominance);
+  const defense = defenseAnalysis(review);
+  const gameShape = gameShapeAnalysis(review, dominance, defense);
   const turningPoint = turningPointAnalysis(review);
   const buildDeviation = buildDeviationAnalysis(review.deck);
   const series = reviewSeriesAnalysis(review, relatedReviews, seventeenLands);
@@ -1531,7 +1613,8 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
       variance,
       drawQuality,
       contributions,
-      highlights: reviewHighlights(review, inferredLocalSeatId(review), turningPoint),
+      defense,
+      highlights: reviewHighlights(review, inferredLocalSeatId(review), turningPoint, defense),
       dominance,
       gameShape,
       turningPoint,
@@ -1778,6 +1861,7 @@ class GameReviewTracker extends EventEmitter {
       combatChoices: new Map(),
       damageEvents: new Map(),
       links: new Map(),
+      defenses: new Map(),
       landTurns: new Set(),
       processedEventIds: new Set(),
       opponentColors: new Set(),
@@ -1839,7 +1923,8 @@ class GameReviewTracker extends EventEmitter {
       record.gameStarted = true;
     }
     for (const link of state.reviewEvents || []) {
-      if (link.kind === 'handEntry') record.handEntries.set(link.id, link);
+      if (link.kind === 'unblocked') record.defenses.set(link.stateId, link);
+      else if (link.kind === 'handEntry') record.handEntries.set(link.id, link);
       else if (link.kind === 'landEntry') record.landEntries.set(link.id, link);
       else if (link.kind === 'land') record.landTurns.add(link.turn);
       else {
@@ -1847,6 +1932,11 @@ class GameReviewTracker extends EventEmitter {
           link.landId, link.victim?.instanceId, link.dealer?.instanceId, link.step];
         record.links.set(identity.join('/'), link);
       }
+    }
+    for (const defense of record.defenses.values()) {
+      if (defense.turn !== gameTurn) continue;
+      defense.retained = defense.blockers.filter(b => state.battlefield?.some(c =>
+        c.instanceId === b.instanceId && c.controllerSeatId === state.localSeatId));
     }
     // Keep all cards seen in hand for IIH. Only the kept hand and explicit
     // library draws belong in the random mana sample. Unknown arrivals
@@ -2142,6 +2232,7 @@ class GameReviewTracker extends EventEmitter {
       combatChoices: [...record.combatChoices.values()].sort((left, right) => Number(left.turn || 0) - Number(right.turn || 0)),
       damageEvents: [...record.damageEvents.values()].sort((left, right) => Number(left.turn || 0) - Number(right.turn || 0)),
       links: [...record.links.values()],
+      defenses: [...record.defenses.values()],
       finalCombat: record.finalCombat || null,
       observations: facts,
       suggestion: reviewSuggestion(record, stranded),

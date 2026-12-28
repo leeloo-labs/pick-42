@@ -201,7 +201,64 @@ function defensivePlays(links, add) {
   }
 }
 
-function reviewHighlights(review, seat, finish = winningFinish(review)) {
+function interactionPlays(review, seat, defense, add) {
+  const links = review.links || [];
+  const casts = links.filter(l => l.kind === 'cast');
+  if (defense) {
+    const d = defense;
+    const lines = ['You had ' + d.blockers + ' legal blocker' + (d.blockers === 1 ? '' : 's') +
+      '. You took ' + d.taken + ' unblocked damage (' + d.life + ' → ' + d.remaining +
+      ' life) and kept ' + join(d.retained) + ' on the battlefield.'];
+    const count = d.answered === d.attackers && d.answered > 1 ? 'all ' + d.answered : d.answered;
+    lines.push('Cards already in hand answered ' + count + (d.answered === 1 ? ' attacker' : ' attackers') + ' by turn ' +
+      d.answeredBy + '.');
+    if (d.instantMana.length) {
+      const resources = [];
+      if (d.untappedLands) resources.push(d.untappedLands + ' untapped land' + (d.untappedLands === 1 ? '' : 's'));
+      if (d.treasures) resources.push(d.treasures + ' Treasure' + (d.treasures === 1 ? '' : 's'));
+      lines.push('At blocks, ' + join(resources) + ' covered the printed cost of ' +
+        (d.competing ? 'either ' + d.instantMana.join(' or ') : d.instantMana.length === 1 ? d.instantMana[0] : join(d.instantMana) + ' individually') + '.');
+    }
+    add(d.turn, lines.join(' '));
+  }
+  for (const link of links) {
+    const { source, target, turn, kind } = link;
+    if (kind === 'answer') {
+      const pending = link.pending;
+      const response = pending ? (pending.onlyTarget
+        ? ', leaving ' + pending.name + ' without its target'
+        : ' while ' + pending.name + ' was also targeting it') : '';
+      add(turn, source.name + ' removed ' + target.name + response + '.');
+    }
+    if (kind === 'tokenBounce') {
+      const cost = links.find(l => l.turn === turn && l.kind === 'bargain' && l.source.instanceId === source.instanceId);
+      const drew = links.some(l => l.turn === turn && l.kind === 'draw' && l.source.instanceId === source.instanceId);
+      const bargain = cost ? 'You sacrificed your ' + cost.target.name + ' to bargain. ' : '';
+      add(turn, bargain + source.name + ' removed a ' + target.name + ' token' + (drew ? ' and drew a card' : '') + '.');
+    }
+    if (kind === 'redraw') {
+      const recast = casts.find(c => c.source.stableId === 'i:' + link.stableId && c.stateId > link.stateId);
+      add(turn, source.name + ' returned ' + target.name + ' from your graveyard to your library on turn ' +
+        link.putTurn + '. You drew that copy' + (recast ? ' and cast it ' +
+          (recast.turn === turn ? 'that turn' : 'on turn ' + recast.turn) : '') + '.');
+    }
+    if (kind === 'castBoost' && casts.some(c => c.turn === turn && c.source.instanceId === source.instanceId)) {
+      const hit = (review.damageEvents || []).find(e => e.turn === turn && e.stateId > link.stateId
+        && e.sourceCard?.instanceId === target.instanceId && hitsPlayer(e, 3 - seat) && dealtBy(e, seat)
+        && ['First-strike damage', 'Combat damage'].includes(e.step));
+      const attacked = review.finalCombat?.turn === turn && review.finalCombat.attacking
+        && review.finalCombat.attackers.some(c => c.instanceId === target.instanceId);
+      if (hit || attacked) {
+        const draws = links.filter(l => l.kind === 'draw' && l.source.instanceId === source.instanceId).length;
+        add(turn, 'Casting ' + source.name + ' raised ' + target.name + '’s power from ' +
+          link.before + ' to ' + link.after + '.' + (hit ? ' It dealt ' + hit.amount + ' to your opponent.' : '') +
+          (draws > 1 ? ' The spell also drew ' + draws + ' cards.' : ''));
+      }
+    }
+  }
+}
+
+function reviewHighlights(review, seat, finish = winningFinish(review), defense = null) {
   if (!seat || review.status !== 'complete') return [];
   const links = review.links || [];
   const damage = review.damageEvents || [];
@@ -234,6 +291,7 @@ function reviewHighlights(review, seat, finish = winningFinish(review)) {
     }
   }
   supportingPlays(links, damage, seat, add);
+  interactionPlays(review, seat, defense, add);
   defensivePlays(links, add);
   const creators = new Map();
   for (const link of links.filter(l => l.kind === 'token')) {
@@ -277,7 +335,7 @@ function reviewHighlights(review, seat, finish = winningFinish(review)) {
   }
   const biggest = damage.filter(e => hitsPlayer(e, seat) && dealtBy(e, 3 - seat) && e.amount >= 5)
     .sort((a, b) => b.amount - a.amount)[0];
-  if (biggest) {
+  if (biggest && biggest.turn !== defense?.turn) {
     const before = review.gameTrajectory?.find(t => t.gameTurn === biggest.turn - 1)?.you?.life;
     const after = review.gameTrajectory?.find(t => t.gameTurn === biggest.turn)?.you?.life;
     const swing = before - after === biggest.amount ? ' Your life went from ' + before + ' to ' + after + '.' : '';

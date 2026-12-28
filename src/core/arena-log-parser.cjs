@@ -94,6 +94,7 @@ class ArenaLogParser extends EventEmitter {
   }
 
   #clearGameState({ connected, localSeatId }) {
+    this.lastStateId = null;
     this.objects = new Map();
     this.objectRoots = new Map();
     this.handIdentities = new Map();
@@ -204,6 +205,10 @@ class ArenaLogParser extends EventEmitter {
       if (seat) this.state.localSeatId = Number(seat);
     }
 
+    if (message.type === 'GREMessageType_DeclareBlockersReq' && this.lastStateId != null
+        && message.gameStateId === this.lastStateId) {
+      this.reviewEvidence.offerBlocks(message.declareBlockersReq?.blockers, this.state, this.lastStateId);
+    }
     if (message.type === 'GREMessageType_ConnectResp') {
       const response = message.connectResp || message;
       const nextMatchId = response.matchId || response.matchID;
@@ -294,6 +299,7 @@ class ArenaLogParser extends EventEmitter {
     }
 
     const wasInitialized = this.hasInitialGameState;
+    this.lastStateId = update.gameStateId;
     const previousTurn = { ...this.state.turn };
 
     this.state.connected = true;
@@ -312,7 +318,18 @@ class ArenaLogParser extends EventEmitter {
     this.#applyGameInfo(update.gameInfo);
     this.#applyPlayers(update.players, wasInitialized);
     this.#reconcileFinalLife(update);
-    this.#applyObjects(update.gameObjects);
+    this.#applyObjects(update.gameObjects, update.type === 'GameStateType_Full');
+    // Diffs omit false values, including isTapped after an untap. Use the
+    // explicit permanent transition instead of carrying a stale tapped flag.
+    for (const a of update.annotations || []) {
+      if (![a.type].flat().includes('AnnotationType_TappedUntappedPermanent')) continue;
+      const tapped = this.#annotationNumber(a, ['tapped']);
+      if (tapped !== 0 && tapped !== 1) continue;
+      for (const id of a.affectedIds || []) {
+        const obj = this.objects.get(Number(id));
+        if (obj) obj.isTapped = obj.tapped = Boolean(tapped);
+      }
+    }
     this.#applyZones(update.zones, wasInitialized);
     this.#applyTurn(update.turnInfo, previousTurn, wasInitialized);
     this.#reconcileCombatChoice();
@@ -399,7 +416,7 @@ class ArenaLogParser extends EventEmitter {
     }
   }
 
-  #applyObjects(gameObjects) {
+  #applyObjects(gameObjects, full = false) {
     if (!Array.isArray(gameObjects)) return;
 
     for (const patch of gameObjects) {
@@ -407,6 +424,9 @@ class ArenaLogParser extends EventEmitter {
       if (!instanceId) continue;
       const previous = this.objects.get(instanceId) || {};
       const next = { ...previous, ...patch, instanceId };
+      if (full || patch.isTapped != null || patch.tapped != null) {
+        next.isTapped = next.tapped = Boolean(patch.isTapped ?? patch.tapped);
+      }
       if (next.type === 'GameObjectType_Ability' && next.parentId) this.abilityParents.set(instanceId, Number(next.parentId));
       if (!this.objectRoots.has(instanceId)) this.objectRoots.set(instanceId, instanceId);
       if (next.grpId) this.seenCardIds.add(Number(next.grpId));

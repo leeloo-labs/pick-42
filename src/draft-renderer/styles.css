@@ -1120,7 +1120,7 @@ button { color: inherit; }
 .review-shape-stat.close strong { color: var(--gold); }
 .review-shape-stat.blowout strong { color: var(--violet); }
 .review-shape-stat.one-sided strong { color: var(--red); }
-.review-shape-stat.decisive strong { color: var(--green); }
+.review-shape-stat.controlled strong, .review-shape-stat.decisive strong { color: var(--green); }
 .review-shape-stat.live strong { color: var(--cyan); }
 .review-card { margin-top: 14px; padding: 18px; border: 1px solid var(--line); border-radius: 13px; background: rgba(250,248,245,.68); box-shadow: 0 8px 25px rgba(59,52,63,.04); }
 .review-turning-point-card { border-color: rgba(166,68,58,.3); background: linear-gradient(145deg, rgba(250,248,245,.9), rgba(242,224,220,.72)); box-shadow: 0 10px 28px rgba(122,62,54,.08); }

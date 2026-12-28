@@ -276,6 +276,7 @@ function renderReview() {
     setText('review-turning-point-summary', turningPoint.summary || 'The recorded combat action directly opened the immediately following lethal line.');
     setText('review-turning-point-action', turningPoint.action || 'Treat this as tactical evidence, not proof that the deck failed.');
   }
+  setText('review-moments-title', gameShape.tier === 'controlled' ? gameShape.headline : 'How the game unfolded');
   const moments = [...(analysis.highlights || [])];
   if (review.won && turningPoint.detected && (analysis.verdict?.scope !== 'game' || analysis.verdict?.label !== turningPoint.label)) {
     moments.push({ turn: turningPoint.turn, text: turningPoint.summary + ' ' + turningPoint.action });
@@ -287,7 +288,11 @@ function renderReview() {
   }
   const rows = [...grouped].map(([turn, lines]) => {
     const row = element('li');
-    row.append(element('strong', '', 'Turn ' + turn), element('span', '', lines.join(' ')));
+    const detail = element('span', '', lines.join(' '));
+    if (gameShape.tier === 'controlled' && turn === analysis.defense?.turn) {
+      detail.prepend(element('strong', '', 'Life as a resource · '));
+    }
+    row.append(element('strong', '', 'Turn ' + turn), detail);
     return row;
   });
   byId('review-moments').hidden = !rows.length;

@@ -19,6 +19,30 @@ class ReviewEvidence {
     this.untaps = new Map();
     this.activations = new Map();
     this.roles = new Map();
+    this.recovered = new Map();
+  }
+
+  // Arena supplies the legal attacker list for each potential blocker.
+  // Untapped creatures alone don't establish that a block was available.
+  offerBlocks(options, state, stateId) {
+    this.defense = null;
+    const seat = state.localSeatId;
+    if (!seat || state.turn.activeSeatId !== 3 - seat || state.turn.step !== 'Declare blockers'
+        || !Array.isArray(options)) return;
+    const ours = state.battlefield.filter(c => c.controllerSeatId === seat && !c.tapped);
+    const attackers = state.battlefield.filter(c => this.attackers.has(c.instanceId) && c.controllerSeatId === 3 - seat);
+    if (!attackers.length || !attackers.every(c => creature(c) && c.attackTargetId === seat)) return;
+    const blockers = ours.filter(c => creature(c) && options.some(o => o.blockerInstanceId === c.instanceId
+      && o.maxAttackers > 0 && attackers.some(a => o.attackerInstanceIds?.includes(a.instanceId))));
+    if (!blockers.length) return;
+    const hand = state.hand.filter(c => named(c) && c.ownerSeatId === seat && c.stableId)
+      .map(c => ({ stableId: c.stableId, name: c.name, manaCost: c.manaCost, typeLine: c.typeLine }));
+    this.defense = {
+      turn: state.turn.number, stateId, life: state.players.find(p => p.seatId === seat)?.life,
+      attackers: attackers.map(compact), blockers: blockers.map(compact), hand,
+      lands: ours.filter(c => /\bLand\b/.test(c.typeLine)).map(c => ({ name: c.name, typeLine: c.typeLine, rulesText: c.rulesText })),
+      treasures: ours.filter(c => /\bTreasure\b/.test(c.typeLine) && !creature(c)).map(compact)
+    };
   }
 
   capture(update, state, { own, origin, zone, number, category, parent, card, battlefield, stack }) {
@@ -29,6 +53,7 @@ class ReviewEvidence {
     // into a later combat when a patch omits its former attack state.
     if (this.combatTurn !== turn || state.turn.phase !== 'Combat' || update.type === 'GameStateType_Full') {
       this.attackers.clear();
+      this.defense = null;
     }
     this.combatTurn = turn;
     for (const obj of update.gameObjects || []) {
@@ -39,6 +64,17 @@ class ReviewEvidence {
       else if (obj.attackState) this.attackers.delete(Number(obj.instanceId));
     }
     const annotations = update.annotations || [];
+    if (this.defense && annotations.some(a => has(a, 'DamageDealt') && a.affectedIds?.includes(seat)
+        && number(a, 'type') === 1 && number(a, 'damage') > 0)) {
+      const window = this.defense;
+      this.defense = null;
+      if (window.turn === turn && window.attackers.every(a => state.battlefield.some(c =>
+        c.instanceId === a.instanceId && c.blockState === 'BlockState_Unblocked' && c.attackTargetId === seat))
+          && window.blockers.every(b => state.battlefield.some(c => c.instanceId === b.instanceId
+            && c.controllerSeatId === seat && c.blockState !== 'BlockState_Blocking'))) {
+        state.reviewEvents.push({ kind: 'unblocked', ...window });
+      }
+    }
     const priorIds = new Map();
     const deaths = new Set();
     for (const a of annotations) {
@@ -88,6 +124,11 @@ class ReviewEvidence {
       const current = targetsOf(id);
       return current.length ? current : retired.filter(t => t.spell === id).flatMap(t => t.ids);
     };
+    const pendingTarget = victim => {
+      const other = state.stack.find(c => opposingSpell(c.instanceId) && targetsOf(c.instanceId).includes(victim));
+      if (!other) return null;
+      return { ...compact(other), onlyTarget: new Set(targetsOf(other.instanceId)).size === 1 };
+    };
     for (const a of annotations) {
       if (!has(a, 'ZoneTransfer')) continue;
       const from = zone(number(a, 'zone_src'));
@@ -109,8 +150,24 @@ class ReviewEvidence {
           const victim = state.battlefield.find(c => c.instanceId === previous);
           const spell = Number(a.affectorId);
           if (creature(victim) && victim.controllerSeatId === 3 - seat && victim.ownerSeatId === 3 - seat
-              && victim.objectType === 'GameObjectType_Card' && resolvedTargets(spell).includes(previous)) {
-            record('bounce', origin(spell), victim);
+              && resolvedTargets(spell).includes(previous)) {
+            if (victim.objectType === 'GameObjectType_Card') record('bounce', origin(spell), victim);
+            if (victim.objectType === 'GameObjectType_Token' && annotations.some(x =>
+              has(x, 'TokenDeleted') && x.affectedIds?.includes(id))) record('tokenBounce', origin(spell), victim);
+          }
+        }
+        if (move === 'Sacrifice' && from === 'ZoneType_Battlefield' && to === 'ZoneType_Graveyard') {
+          const cost = state.battlefield.find(c => c.instanceId === previous && c.controllerSeatId === seat);
+          const spell = card(Number(a.affectorId));
+          if (cost && /\bBargain\b/i.test(spell?.rulesText)) record('bargain', own(spell.instanceId), cost);
+        }
+        // The public graveyard object, its zone changes and the local draw
+        // must all match. Never inspect the contents of either library.
+        if (move === 'Put' && from === 'ZoneType_Graveyard' && to === 'ZoneType_Library') {
+          const spell = own(Number(a.affectorId));
+          const returned = state.graveyard.find(c => c.instanceId === previous && c.ownerSeatId === seat);
+          if (spell && named(returned) && resolvedTargets(spell.instanceId).includes(previous)) {
+            this.recovered.set(id, { spell, stableId: returned.stableId, turn });
           }
         }
         if (move === 'SBA_Damage' && from === 'ZoneType_Battlefield' && to === 'ZoneType_Graveyard' && previous) deaths.add(previous);
@@ -121,10 +178,21 @@ class ReviewEvidence {
           if (creature(victim) && spell && resolvedTargets(spell.instanceId).includes(previous)) {
             record('removal', spell, victim, { move });
           }
+          const enemy = state.battlefield.find(c => c.instanceId === previous && c.controllerSeatId === 3 - seat);
+          const id = Number(a.affectorId);
+          if (creature(enemy) && resolvedTargets(id).includes(previous)) {
+            record('answer', own(id), enemy, { move, pending: pendingTarget(previous) });
+          }
         }
         const target = own(id);
         if (!target) continue;
         const source = origin(Number(a.affectorId));
+        if (move === 'Draw' && from === 'ZoneType_Library' && to === 'ZoneType_Hand') {
+          const recovery = this.recovered.get(previous);
+          if (recovery && recovery.stableId === target.stableId) {
+            record('redraw', recovery.spell, target, { stableId: target.stableId, putTurn: recovery.turn });
+          }
+        }
         if (move === 'Return' && from === 'ZoneType_Graveyard' && to === 'ZoneType_Hand' && /\bLand\b/.test(card(id)?.typeLine)) {
           record('landReturn', source, target);
           if (source) this.returnedLands.set(id, { source, turn, returned: target.name });
@@ -187,7 +255,16 @@ class ReviewEvidence {
         const victim = state.battlefield.find(c => c.instanceId === victimId);
         const dealer = state.battlefield.find(c => c.instanceId === from);
         const amount = number(a, 'damage');
-        if (!(amount > 0 && deaths.has(victimId) && targets.includes(victimId) && creature(victim))) continue;
+        if (!(amount > 0 && targets.includes(victimId) && creature(victim))) continue;
+        // Lethal damage can send the creature to exile instead of the graveyard.
+        const lethal = annotations.some(x => has(x, 'ZoneTransfer') && category(x) === 'SBA_Damage'
+          && zone(number(x, 'zone_src')) === 'ZoneType_Battlefield'
+          && ['ZoneType_Graveyard', 'ZoneType_Exile'].includes(zone(number(x, 'zone_dest')))
+          && x.affectedIds?.some(id => priorIds.get(id) === victimId));
+        if (lethal && from === resolving && victim.controllerSeatId === 3 - seat) {
+          record('answer', own(resolving), victim, { move: 'Damage', amount, pending: pendingTarget(victimId) });
+        }
+        if (!deaths.has(victimId)) continue;
         const targetedDealer = targets.includes(from) && creature(dealer);
         const spell = opposingSpell(resolving);
         if (spell && victim.controllerSeatId === seat &&
@@ -205,6 +282,12 @@ class ReviewEvidence {
         const put = this.lands.get(landId);
         const power = number(a, 'power');
         const toughness = number(a, 'toughness');
+        const trigger = own(this.triggers.get(from));
+        const prior = state.battlefield.find(c => c.instanceId === id && c.controllerSeatId === seat);
+        if (trigger?.objectType === 'GameObjectType_Card' && resolving === from && parent(from) === id
+            && creature(prior) && power > 0 && Number.isFinite(prior.power) && card(id)?.power === prior.power + power) {
+          record('castBoost', trigger, prior, { power, before: prior.power, after: card(id).power });
+        }
         if (put?.turn === turn && parent(from) === id && power > 0 && toughness >= 0 && toughness != null) {
           record('landBoost', put.source, own(id), { landId, power, toughness, returned: put.returned });
         }

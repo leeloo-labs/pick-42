@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 10);
+  assert.equal(review.captureVersion, 11);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1667,4 +1667,80 @@ test('Wicked Role support follows both combat hits and the graveyard trigger wit
   assert.ok(!missing.links.some(l => l.kind === 'roleLoss'));
   const unrelated = untapReplay(states => { states[3].persistentAnnotations[1].affectedIds = [21]; });
   assert.ok(!unrelated.links.some(l => l.kind === 'roleHit'));
+});
+
+function defenseReplay(edit = () => {}) {
+  const { catalog, messages } = structuredClone(require('../fixtures/review-life-resource.cjs'));
+  const state = id => messages.find(m => m.gameStateMessage?.gameStateId === id).gameStateMessage;
+  edit(state, messages[10], messages);
+  const parser = new ArenaLogParser({ catalog });
+  const tracker = new GameReviewTracker();
+  tracker.arm({ deck: { total: 40, cards: Object.values(catalog), lands: [] } });
+  parser.on('state', snapshot => tracker.consume(snapshot));
+  for (const m of messages) parser.feed(JSON.stringify(m));
+  return analyzePostGameReview(tracker.snapshot().latest);
+}
+
+test('legal blocks, split damage and answers held at combat establish control under pressure', () => {
+  const { defense, gameShape, highlights } = defenseReplay().postGame;
+  assert.equal(gameShape.tier, 'controlled');
+  assert.equal(defense.taken, 9);
+  assert.equal(defense.remaining, 5);
+  assert.deepEqual(defense.retained, ['Alchemist', 'Thief']);
+  assert.equal(defense.answered, 3);
+  assert.deepEqual(defense.instantMana, ['Torch', 'Firebolt']);
+  assert.equal(defense.competing, true);
+  assert.equal(defense.untappedLands, 2);
+  assert.equal(defense.treasures, 1);
+  assert.match(highlights.map(h => h.text).join(' '), /sacrificed your Treasure.*removed a Knight token/);
+  assert.match(highlights.map(h => h.text).join(' '), /Bounce raised Alchemist.*dealt 3/);
+});
+
+test('missing or stale offers, blocks, unsupported mana and later draws cannot establish control', () => {
+  for (const change of [
+    (_, prompt) => { prompt.gameStateId--; },
+    (_, prompt) => { prompt.declareBlockersReq.blockers = []; },
+    (_, prompt) => { prompt.declareBlockersReq.blockers.forEach(c => { c.attackerInstanceIds = [90]; }); },
+    state => { state(11).gameObjects[0].blockState = 'BlockState_Blocked'; },
+    state => { state(13).players[0].lifeTotal = 4; }
+  ]) assert.equal(defenseReplay(change).postGame.defense, null);
+  const tapped = defenseReplay(state => { state(1).gameObjects[2].isTapped = true; });
+  assert.deepEqual(tapped.postGame.defense.instantMana, []);
+  assert.notEqual(tapped.postGame.gameShape.tier, 'controlled');
+  for (const change of [
+    state => { state(1).zones[2].objectInstanceIds = [25, 26]; },
+    state => { state(16).annotations = state(16).annotations.filter(a => !a.type.includes('AnnotationType_TokenDeleted')); },
+    state => { state(18).annotations = []; },
+    state => { state(19).annotations = []; },
+    state => { state(22).gameInfo.results[0].winningTeamId = 2; }
+  ]) assert.notEqual(defenseReplay(change).postGame.gameShape.tier, 'controlled');
+});
+
+test('response attribution distinguishes a sole target from a spell with another target', () => {
+  const line = edit => defenseReplay(edit).postGame.highlights.find(h => h.text.includes('Firebolt removed'))?.text;
+  assert.match(line(), /while Cut In was also targeting/);
+  assert.match(line(s => { s(20).persistentAnnotations.splice(1, 1); }), /leaving Cut In without its target/);
+  assert.doesNotMatch(line(s => { s(20).persistentAnnotations.shift(); }), /Cut In/);
+  assert.equal(line(s => { s(20).persistentAnnotations.pop(); }), undefined);
+  assert.doesNotMatch(defenseReplay(s => { s(14).persistentAnnotations.pop(); }).postGame.highlights.map(h => h.text).join(), /raised Alchemist/);
+});
+
+test('graveyard recovery follows the exact copy through the library, draw and subsequent cast', () => {
+  const { card, zone, target, turn, move } = require('../fixtures/review-support.cjs');
+  const { catalog } = require('../fixtures/review-life-resource.cjs');
+  const states = [
+    { gameInfo: { matchID: 'recovery', gameNumber: 1 }, turnInfo: turn(2),
+      players: [{ systemSeatNumber: 1, lifeTotal: 10 }, { systemSeatNumber: 2, lifeTotal: 8 }],
+      gameObjects: [card(51, 112, 10), card(52, 104, 13), card(55, 104, 12)],
+      zones: [zone(10, 51), zone(12, 55), zone(13, 52), zone(14)], persistentAnnotations: [target(1, 51, 52)] },
+    { annotations: move('Put', 51, 52, 53, 13, 14), diffDeletedPersistentAnnotationIds: [1], zones: [zone(10), zone(13)] },
+    { turnInfo: turn(4), gameObjects: [card(54, 104, 12)], zones: [zone(12, 54, 55)], annotations: move('Draw', 0, 53, 54, 14, 12) },
+    { turnInfo: turn(6), gameObjects: [card(56, 104, 10)], zones: [zone(10, 56)], annotations: move('CastSpell', 1, 54, 56, 12, 10) },
+    { gameInfo: { stage: 'GameStage_GameOver', results: [{ winningTeamId: 1, reason: 'ResultReason_Concede' }] } }
+  ];
+  const replay = edit => supportReplay(edit, { catalog, states }).postGame.highlights.map(h => h.text).join(' ');
+  assert.match(replay(), /Recovery returned Torch.*turn 2.*drew that copy and cast it on turn 6/);
+  assert.doesNotMatch(replay(s => { s[3].annotations = move('CastSpell', 1, 55, 56, 12, 10); }), /and cast it/);
+  assert.doesNotMatch(replay(s => { s[2].annotations = move('Draw', 0, 57, 54, 14, 12); }), /drew that copy/);
+  assert.doesNotMatch(replay(s => { s[0].persistentAnnotations = []; }), /Recovery returned/);
 });
