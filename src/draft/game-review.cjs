@@ -1356,8 +1356,35 @@ function eventWrapUpVerdict(group) {
   };
 }
 
-function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [] } = {}) {
+// Deck evidence resets when the list changes. Elimination risk follows
+// the whole event, including losses entered under Played Elsewhere.
+function pickTwoVerdict(verdict, event, review, series) {
+  if (event?.format !== 'pick-two' || review.status !== 'complete') return verdict;
+  if (event.trophy || event.eliminated) {
+    // The companion adds the full wrap-up to the final game. Earlier
+    // games should not invite another test with a finished deck either.
+    return { ...verdict, label: event.trophy ? 'TROPHY' : 'DRAFT COMPLETE',
+      action: `This Pick Two draft finished at ${event.wins}–${event.losses}.` };
+  }
+  if (event.losses !== EVENT_LOSS_CAPS[event.format] - 1) return verdict;
+  const record = `${event.wins}–${event.losses}`;
+  const stakes = event.wins === trophyThreshold(event.format) - 1
+    ? `At ${record}, the next win earns a trophy and the next loss ends this Pick Two draft.`
+    : `At ${record}, the next loss ends this Pick Two draft.`;
+  const swap = series?.verdict ? series.changeSuggestion : review.suggestion;
+  const option = verdict.tone === 'change' && swap?.title && swap.kind !== 'hold'
+    ? ` One option is ${swap.title.replace(/^Test /, '')}.` : '';
+  return { ...verdict, label: verdict.label === 'RUN IT BACK' ? 'ONE LOSS' : verdict.label, action: stakes + option };
+}
+
+function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [], event = null } = {}) {
   if (!review) return null;
+  // Standalone replays can supply the same draft history without a session.
+  if (!event && normalizeFormat(review.format) === 'pick-two') {
+    const games = new Map(relatedReviews.filter(r => review.draftId && r.draftId === review.draftId).map(r => [r.id, r]));
+    games.set(review.id, review);
+    [event] = reviewEventGroups([...games.values()]);
+  }
   const variance = varianceAnalysis(review);
   const drawQuality = drawQualityAnalysis(review, seventeenLands);
   const contributions = contributionAnalysis(review);
@@ -1388,7 +1415,7 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
       buildDeviation,
       gameVerdict,
       series,
-      verdict
+      verdict: pickTwoVerdict(verdict, event, review, series)
     }
   };
 }

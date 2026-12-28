@@ -437,3 +437,22 @@ test('a build choice survives a restart, empty scan and intervening courses with
   assert.equal(next.viewModel().review.pendingDeck.modeledBuild.id, choice.id);
   assert.equal(next.viewModel().review.pendingDeck.explicitSelection, true);
 });
+
+test('a manual Pick Two loss changes the live verdict without adding evidence, and the second loss closes the event', () => {
+  const draftId = 'pick-two-manual';
+  const game = { id: 'real-game', draftId, format: 'Pick Two Draft', status: 'complete', won: true,
+    completedAt: '2026-12-28T10:00:00Z', deck: { name: 'Temur', total: 40, fingerprint: 'temur' } };
+  const { companion } = session(undefined, { reviews: { read: () => [game], write: () => {} } });
+  companion.hydrate();
+  const setLosses = losses => companion.setManualRecord({ draftId, format: game.format, losses }).review;
+  const live = setLosses(1);
+  assert.equal(live.latest.postGame.series.record, '1–0');
+  assert.equal(live.latest.postGame.verdict.action, 'At 1–1, the next loss ends this Pick Two draft.');
+  assert.deepEqual(live.reviews[0].postGame.verdict, live.latest.postGame.verdict);
+  assert.deepEqual(live.eventGroups[0].games[0].postGame.verdict, live.latest.postGame.verdict);
+  const ended = setLosses(2);
+  assert.equal(ended.latest.postGame.verdict.scope, 'event');
+  assert.equal(ended.latest.postGame.verdict.label, 'DRAFT COMPLETE');
+  assert.doesNotMatch(ended.latest.postGame.verdict.action, /next loss|another game|run it back/i);
+  assert.doesNotMatch(setLosses(0).latest.postGame.verdict.action, /next loss/);
+});

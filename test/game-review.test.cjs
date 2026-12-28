@@ -1483,3 +1483,22 @@ test('registered lists recover the precise recipe while explicit choices and eve
   assert.equal(replayDeck({ ...legacy, deck: { ...deck, explicitSelection: true } }, [earlier]).name, 'Izzet');
   assert.equal(deck.name, 'Izzet');
 });
+
+test('Pick Two advice follows the whole event across deck changes, without counting a replay twice', () => {
+  const game = (n, won, fingerprint = 'temur') => ({
+    id: 'pick-two-' + n, draftId: 'pick-two', format: 'Pick Two Draft', status: 'complete', won,
+    completedAt: '2026-12-28T10:0' + n + ':00Z', deck: { name: 'Temur', total: 40, fingerprint }
+  });
+  const win = game(1, true);
+  const loss = game(2, false);
+  const advice = (r, games) => analyzePostGameReview(r, { relatedReviews: games }).postGame.verdict;
+  assert.equal(advice(loss, [win, loss]).action, 'At 1–1, the next loss ends this Pick Two draft.');
+  assert.match(advice(loss, []).action, /0–1, the next loss ends/);
+  const other = game(3, true, 'different-build');
+  assert.match(advice(other, [win, loss, { ...loss, id: 'other', draftId: 'unrelated' }]).action, /2–1, the next loss ends/);
+  assert.match(advice(game(4, true), [win, loss, other]).action, /3–1, the next win earns a trophy and the next loss ends/);
+  assert.doesNotMatch(advice(win, [win]).action, /next loss/);
+  assert.match(advice(game(3, false), [win, loss]).action, /finished at 1–2/);
+  const premier = { ...loss, format: 'Premier Draft' };
+  assert.equal(advice(premier, [{ ...win, format: 'Premier Draft' }]).action, 'Keep the current build and collect another game.');
+});

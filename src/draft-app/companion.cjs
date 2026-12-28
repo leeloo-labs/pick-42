@@ -347,27 +347,29 @@ function createDraftCompanion({
   function presentedReviewState() {
     const completed = reviewState.reviews || [];
     const activeRelated = reviewState.active ? [reviewState.active, ...completed] : completed;
+    const liveDraftId = draftState.draftId === SAMPLE_COURSE_ID ? null : draftState.draftId;
+    const eventGroups = reviewEventGroups(completed, { currentDraftId: liveDraftId, currentFormat: draftState.format, manualRecords });
+    const events = new Map(eventGroups.map(group => [group.draftId, group]));
     const analyze = (review, relatedReviews) => analyzePostGameReview(review, {
       seventeenLands: seventeenLandsForReview(review),
-      relatedReviews
+      relatedReviews,
+      event: events.get(String(review?.draftId))
     });
     const analyzed = completed.map((review) => analyze(review, completed));
-    const liveDraftId = draftState.draftId === SAMPLE_COURSE_ID ? null : draftState.draftId;
-    const eventGroups = reviewEventGroups(analyzed, { currentDraftId: liveDraftId, currentFormat: draftState.format, manualRecords });
-    const latest = analyze(reviewState.latest, activeRelated);
+    const byId = new Map(analyzed.map(review => [review.id, review]));
+    const active = analyze(reviewState.active, activeRelated);
+    const latest = active || byId.get(reviewState.latest?.id) || null;
     // The final game of a decided event carries the draft wrap-up instead of advice
     // about a deck that has no next game.
     for (const group of eventGroups) {
+      for (const game of group.games) game.postGame = byId.get(game.id)?.postGame;
       const wrapUp = eventWrapUpVerdict(group);
-      if (!wrapUp) continue;
-      const finalGameId = group.games[group.games.length - 1]?.id;
-      for (const target of [analyzed.find((review) => review.id === finalGameId), latest?.id === finalGameId ? latest : null]) {
-        if (target?.postGame) target.postGame.verdict = { ...wrapUp, deviation: target.postGame.verdict?.deviation };
-      }
+      const final = group.games.at(-1)?.postGame;
+      if (wrapUp && final) final.verdict = { ...wrapUp, deviation: final.verdict?.deviation };
     }
     return {
       ...reviewState,
-      active: analyze(reviewState.active, activeRelated),
+      active,
       latest,
       reviews: analyzed,
       eventGroups
