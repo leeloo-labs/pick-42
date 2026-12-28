@@ -47,7 +47,11 @@ function combatConcession(review) {
   const count = end.attackers.length;
   const attack = count === 1 ? end.attackers[0].name : count + ' creatures';
   const block = end.blockers.length === 1 ? end.blockers[0].name : end.blockers.length + ' creatures';
-  const lines = [(end.attacking ? 'You attacked with ' : 'Your opponent attacked with ') + attack + '.'];
+  const who = end.attacking ? 'You' : 'Your opponent';
+  const power = Number.isFinite(end.totalPower) ? ' with ' + end.totalPower + ' total power' : '';
+  const lines = [end.declaring
+    ? who + ' declared ' + attack + (count === 1 ? ' as an attacker' : ' as attackers') + power + '.'
+    : who + ' attacked with ' + attack + '.'];
   if (end.blockers.length) lines.push((end.attacking ? 'Your opponent blocked with ' : 'You blocked with ') + block + '.');
   if (end.unblocked) {
     const { count, power } = end.unblocked;
@@ -65,7 +69,7 @@ function combatConcession(review) {
       + (role.length === 1 ? target.role : target.name) : '';
     lines.push(conceded + ' with ' + name + ' still on the stack' + detail + '.');
   } else {
-    lines.push(conceded + (end.spells.length ? ' with ' + join(end.spells.map(s => s.name)) + ' still on the stack.' : ' during combat.'));
+    lines.push(conceded + (end.spells.length ? ' with ' + join(end.spells.map(s => s.name)) + ' still on the stack.' : (end.declaring ? ' before blocks.' : ' during combat.')));
   }
   return lines.join(' ');
 }
@@ -109,6 +113,42 @@ function supportingPlays(links, damage, seat, add) {
   }
 }
 
+// Match the selected card to its cast and token by zone IDs. Damage is
+// counted separately, so neither blocking nor finding a card adds damage.
+function defensivePlays(links, add) {
+  const removals = new Map();
+  for (const link of links) {
+    const { turn, kind, source, target } = link;
+    if (kind === 'toHand') {
+      const cast = links.find(l => l.kind === 'selectionCast' && l.handId === target.instanceId);
+      const later = cast && cast.turn >= turn ? ' You cast it ' + (cast.turn === turn ? 'that turn' : 'on turn ' + cast.turn) + '.' : '';
+      add(turn, source.name + ' put ' + target.name + ' into your hand from your library.' + later);
+    }
+    if (kind === 'block' && link.power >= 4) {
+      const token = links.find(l => l.kind === 'token' && l.target.instanceId === source.instanceId);
+      const blocker = token ? token.source.name + '’s ' + source.name + ' token' : source.name;
+      const stats = Number.isFinite(link.toughness) ? ' (' + link.power + '/' + link.toughness + ')' : '';
+      add(turn, blocker + ' blocked ' + target.name + stats + '.');
+    }
+    if (kind === 'removal') {
+      const key = [turn, source.instanceId, target.instanceId].join('/');
+      if (!removals.has(key)) removals.set(key, []);
+      removals.get(key).push(link);
+    }
+  }
+  for (const group of removals.values()) {
+    const { turn, source, target, move } = group[0];
+    const spell = 'Your opponent’s ' + source.name;
+    if (move === 'Damage') {
+      const dealers = group.map(l => l.dealer?.name).filter(Boolean);
+      const agent = dealers.length ? 'As your opponent’s ' + source.name + ' resolved, ' + join(dealers) : spell;
+      add(turn, agent + ' dealt ' + total(group) + ' damage to your ' + target.name + ', which died.');
+    } else {
+      add(turn, spell + (move === 'Destroy' ? ' destroyed ' : ' exiled ') + 'your ' + target.name + '.');
+    }
+  }
+}
+
 function reviewHighlights(review, seat) {
   if (!seat || review.status !== 'complete') return [];
   const links = review.links || [];
@@ -139,6 +179,7 @@ function reviewHighlights(review, seat) {
     }
   }
   supportingPlays(links, damage, seat, add);
+  defensivePlays(links, add);
   const creators = new Map();
   for (const link of links.filter(l => l.kind === 'token')) {
     const key = [link.source.instanceId, link.target.name, link.turn].join('/');

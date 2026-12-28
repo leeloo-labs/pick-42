@@ -9,7 +9,7 @@ const { winningFinish, reviewHighlights } = require('./review-highlights.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 7;
+const CAPTURE_VERSION = 8;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -84,6 +84,43 @@ function deckFingerprint(deck) {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(36);
+}
+
+// Compare quantities, including basics. Recipe basics have no Arena ID.
+// A matching list can recover an unselected build without guessing colors.
+function registeredBuild(main, builds, selectedId) {
+  const selected = builds.find(b => b.available && b.id === selectedId);
+  if (selected) return selected;
+  if (!main?.length || main.reduce((sum, c) => sum + Number(c.quantity || 1), 0) !== 40) return null;
+  const counts = cards => {
+    const out = new Map();
+    for (const c of cards) out.set(c.name, (out.get(c.name) || 0) + Number(c.quantity || 1));
+    return out;
+  };
+  const actual = counts(main);
+  const matches = builds.filter(b => {
+    if (!b.available) return false;
+    const recipe = counts([...b.mainDeck, ...b.lands]);
+    return actual.size === recipe.size && [...actual].every(([name, n]) => name && recipe.get(name) === n);
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+// Older sessions sometimes captured the first suggestion after a restart.
+// Only recover a model from a prior exact match in this very same course.
+// Keep the registered cards, source data and timestamps of the replay.
+function replayDeck(review, history) {
+  const deck = review.deck;
+  if (!review.draftId || deck?.total !== 40 || !buildDeviationAnalysis(deck)?.differs
+      || deck.explicitSelection || review.captureVersion >= 8) return deck;
+  const prior = history.filter(r => r.draftId === review.draftId && r.id !== review.id &&
+    r.completedAt < review.completedAt && r.deck?.total === deck.total && r.deck?.modeledBuild?.id &&
+    deckFingerprint(r.deck) === deckFingerprint(deck) && buildDeviationAnalysis(r.deck)?.comparable &&
+    !buildDeviationAnalysis({ ...deck, modeledBuild: r.deck.modeledBuild }).differs);
+  if (!prior.length || new Set(prior.map(r => r.deck.modeledBuild.id)).size !== 1) return deck;
+  const match = prior[0].deck;
+  return { ...deck, buildId: match.modeledBuild.id, name: match.modeledBuild.name,
+    modeledBuild: clone(match.modeledBuild), mana: { ...deck.mana, targets: clone(match.mana?.targets || {}) } };
 }
 
 function reviewDeckIdentity({ selectedBuild, selectedBuildId }) {
@@ -425,7 +462,29 @@ function contributionAnalysis(review) {
       ].filter(Boolean).join(' · ');
       return { name: card.name, label: opponent ? opponent + ' TO OPPONENT' : card.damage + ' DAMAGE', detail };
     });
-  const mvp = damage.slice(0, 3);
+  const mvp = damage.slice(0, 3).map(row => ({ ...row }));
+  // Attach defensive evidence to the actual card (or token creator).
+  // Never convert power blocked into hypothetical damage prevented.
+  const links = review.links || [];
+  const support = new Map();
+  for (const link of links) {
+    if (link.kind === 'block' && link.power >= 4) {
+      const token = links.find(l => l.kind === 'token' && l.target.instanceId === link.source.instanceId);
+      const source = token?.source || link.source;
+      support.set(source.name, { name: source.name, label: 'BLOCK',
+        detail: (token ? 'Token blocked ' : 'Blocked ') + link.target.name + ' on turn ' + link.turn });
+    }
+    if (link.kind === 'selectionCast') {
+      support.set(link.source.name, { name: link.source.name, label: 'CARD SELECTION',
+        detail: 'Found ' + link.target.name + ' on turn ' + link.selectedTurn + ', cast on turn ' + link.turn });
+    }
+  }
+  for (const entry of support.values()) {
+    if (!deckNames.has(normalizeCardName(entry.name))) continue;
+    const existing = mvp.find(row => row.name === entry.name);
+    if (existing) existing.detail += ' · ' + entry.detail;
+    else if (mvp.length < 3) mvp.push(entry);
+  }
   const playedNames = new Set(played.map((card) => normalizeCardName(card.name)));
   const drawnNames = new Set((review.drawnCards || review.cardsSeen || []).map((card) => normalizeCardName(card.name)));
   const lvp = (review.stranded || [])
@@ -440,7 +499,7 @@ function contributionAnalysis(review) {
     mvp,
     damage,
     lvp,
-    mvpEmpty: 'No card had enough attributable damage to name an evidence-backed MVP.',
+    mvpEmpty: 'No card had enough recorded evidence for an MVP.',
     lvpEmpty: 'No defensible LVP: Pick 42 will not call a card bad merely because it was drawn or died.'
   };
 }
@@ -707,6 +766,26 @@ function gameShapeAnalysis(review, dominance = dominanceAnalysis(review)) {
     };
   }
 
+  // Require sustained board pressure, not a single combat trick, a
+  // missing turn, an early exit, or a close race that ended in a swing.
+  const tail = trajectory.slice(-5);
+  const last = tail.at(-1);
+  const complete = tail.every((t, i) => t.gameTurn === last.gameTurn - 4 + i &&
+    [t.you, t.opponent].every(p => [p.life, p.creatures, p.power].every(Number.isFinite)));
+  const behind = tail.filter(t => t.opponent.power - t.you.power >= 5 && t.opponent.creatures > t.you.creatures);
+  if (review.won === false && !isEarlyConcession(review) && complete && behind.length >= 4
+      && last.opponent.power - last.you.power >= 8 && last.opponent.creatures - last.you.creatures >= 2
+      && last.opponent.life >= 10 && !tail.some(t => t.you.life > t.opponent.life + 4)
+      && maximumScore < 2.5) {
+    return {
+      available: true, tier: 'one-sided', label: 'ONE-SIDED', headline: 'Sustained board pressure',
+      detail: 'Your opponent led by at least 5 creature power on ' + (behind.length === 5
+        ? 'each of the last 5 turns.' : '4 of the last 5 turns.') +
+        ' The final board had ' + last.opponent.power + ' power to your ' + last.you.power + '.',
+      leadChanges, contestedRate: Math.round(contestedRate * 100)
+    };
+  }
+
   const tier = dominance?.tier === 'blowout'
     ? 'blowout'
     : (dominance?.tier === 'decisive' ? 'decisive' : 'competitive');
@@ -752,7 +831,7 @@ function isEarlyConcession(review) {
   return Number(review.yourTurnsObserved ?? Number.POSITIVE_INFINITY) <= 4;
 }
 
-function verdictAnalysis(review, { variance, drawQuality, contributions }) {
+function verdictAnalysis(review, { variance, drawQuality, contributions, gameShape }) {
   if (review.status === 'recording' || review.won === null || review.won === undefined) {
     return {
       tone: 'neutral',
@@ -810,6 +889,13 @@ function verdictAnalysis(review, { variance, drawQuality, contributions }) {
       title: 'Loss with a confirmed tactical turning point.',
       summary: `${turningPoint.title}. The recorded action and immediately following lethal line are a stronger explanation for this result than a deck-level conclusion.`,
       action: 'Keep the current build. Treat this game as tactical evidence, not a reason to cut a card.'
+    };
+  }
+
+  if (!won && gameShape?.tier === 'one-sided') {
+    return {
+      tone: 'neutral', label: 'BOARD PRESSURE', title: gameShape.headline, summary: gameShape.detail,
+      action: 'This game alone provides limited evidence for a deck change.'
     };
   }
 
@@ -1280,11 +1366,14 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
   const turningPoint = turningPointAnalysis(review);
   const buildDeviation = buildDeviationAnalysis(review.deck);
   const series = reviewSeriesAnalysis(review, relatedReviews, seventeenLands);
-  const gameVerdict = verdictAnalysis(review, { variance, drawQuality, contributions });
-  const baseVerdict = series?.verdict || {
+  const gameVerdict = verdictAnalysis(review, { variance, drawQuality, contributions, gameShape });
+  const baseVerdict = series?.verdict ? { ...series.verdict } : {
     ...gameVerdict,
     scope: 'game'
   };
+  if (series?.verdict && gameShape.tier === 'one-sided') {
+    baseVerdict.summary = gameShape.detail + ' ' + baseVerdict.summary;
+  }
   const verdict = applyDeviationToVerdict(celebrateBlowout(review, dominance, baseVerdict, series), review, buildDeviation, contributions);
   return {
     ...review,
@@ -1598,7 +1687,7 @@ class GameReviewTracker extends EventEmitter {
     for (const card of state.hand || []) record.drawnCards.set(cardKey(card), clone(card));
     for (const link of state.reviewEvents || []) {
       if (link.kind === 'land') record.landTurns.add(link.turn);
-      else record.links.set([link.turn, link.kind, link.source.instanceId, link.target.instanceId, link.landId, link.victim?.instanceId].join('/'), link);
+      else record.links.set([link.turn, link.kind, link.source.instanceId, link.target.instanceId, link.landId, link.victim?.instanceId, link.dealer?.instanceId].join('/'), link);
     }
 
     const localCards = [
@@ -1891,6 +1980,8 @@ module.exports = {
   reviewClearlyMismatchesDeck,
   reviewEventGroups,
   reviewDeckIdentity,
+  registeredBuild,
+  replayDeck,
   reviewSeriesAnalysis,
   reviewVersionKey,
   seriesVerdictAnalysis,

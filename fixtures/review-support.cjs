@@ -101,4 +101,4 @@ const states = [
   { gameInfo: { stage: 'GameStage_GameOver', results: [{ winningTeamId: 1, reason: 'ResultReason_Concede' }] } }
 ];
 
-module.exports = { catalog, states };
+module.exports = { catalog, states, card, ability, zone, annotate, move, target, turn };

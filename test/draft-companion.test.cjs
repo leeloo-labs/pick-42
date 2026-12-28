@@ -408,3 +408,32 @@ test('forced Pick Two rounds record the actual two cards without inventing a rec
   assert.equal(forced.actual.length, 2);
   assert.equal(companion.viewModel().draft.packNumber, 2);
 });
+
+test('a build choice survives a restart, empty scan and intervening courses without leaking into another event', () => {
+  const saved = {};
+  const settings = { read: () => saved, write: patch => Object.assign(saved, patch) };
+  const open = () => {
+    const { companion } = session(undefined, { settings });
+    companion.hydrate();
+    companion.beginLogSession();
+    return companion;
+  };
+  const course = fs.readFileSync(path.join(__dirname, '../fixtures/sealed-course.log'), 'utf8');
+  const first = open();
+  first.feedLog(course);
+  first.completeLogScan();
+  const choice = first.viewModel().deckBuilds.filter(b => b.available).at(-1);
+  first.selectBuild(choice.id);
+  assert.equal(saved.selectedBuildDraftId, first.draftState().draftId);
+  const next = open();
+  next.completeLogScan();
+  assert.equal(next.selectedBuildId(), null);
+  next.beginLogSession();
+  next.feedLog(course.replaceAll('sealed-fixture-course', 'other-course'));
+  assert.equal(next.selectedBuildId(), null);
+  next.feedLog(course);
+  next.completeLogScan();
+  assert.equal(next.selectedBuildId(), choice.id);
+  assert.equal(next.viewModel().review.pendingDeck.modeledBuild.id, choice.id);
+  assert.equal(next.viewModel().review.pendingDeck.explicitSelection, true);
+});

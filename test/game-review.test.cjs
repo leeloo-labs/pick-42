@@ -19,6 +19,8 @@ const {
   isEarlyConcession,
   replaceRebuiltReviewInPlace,
   reviewDeckIdentity,
+  registeredBuild,
+  replayDeck,
   reviewEventGroups,
   sourceCounts,
   turningPointAnalysis
@@ -859,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 7);
+  assert.equal(review.captureVersion, 8);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -1344,8 +1346,7 @@ test('creature removal is separate from opponent damage and pre-curve waits are 
   assert.match(contributions.damage[1].detail, /10 to creatures/);
 });
 
-function supportReplay(edit = () => {}) {
-  const { catalog, states } = require('../fixtures/review-support.cjs');
+function supportReplay(edit = () => {}, { catalog, states } = require('../fixtures/review-support.cjs')) {
   const parser = new ArenaLogParser({ catalog });
   const tracker = new GameReviewTracker();
   tracker.arm({ deck: { total: 40, cards: Object.values(catalog), lands: [] } });
@@ -1405,4 +1406,80 @@ test('combat evidence clears on phase changes and respects missing targets, unkn
     delete s.at(-2).gameObjects[1].power;
   });
   assert.doesNotMatch(review.postGame.highlights.at(-1).text, /total power|targeting/);
+});
+
+const pressureReplay = edit => supportReplay(edit, require('../fixtures/review-pressure.cjs'));
+
+test('defensive plays, card selection, opposing removal and pre-block concession follow actual instance IDs', () => {
+  const review = pressureReplay();
+  const { highlights, contributions, turningPoint } = review.postGame;
+  const text = highlights.map(h => h.text).join(' ');
+  assert.match(text, /Spock.*Boarding Action.*cast it on turn 6/);
+  assert.match(text, /Boarding Action’s Klingon Warrior token blocked Saurian Explorer \(6\/5\)/);
+  assert.match(text, /Temporal Conqueror blocked Saurian Explorer/);
+  assert.match(text, /Common Goal.*Saurian Explorer and Photosynthetic Physician dealt 9 damage to your Silicate Surveyor/);
+  assert.equal(highlights.filter(h => h.text.includes('Common Goal')).length, 1);
+  assert.match(text, /declared 4 creatures as attackers with 15 total power. You conceded at 16 life before blocks/);
+  assert.equal(review.finalCombat.unblocked, null);
+  assert.equal(turningPoint.detected, false);
+  assert.doesNotMatch(text, /lethal|prevented|unblocked|15 damage/i);
+  assert.equal(contributions.damage.length, 0);
+  assert.deepEqual(contributions.mvp.map(c => c.name).sort(), ['Boarding Action', 'Spock, Always Your Friend', 'Temporal Conqueror']);
+});
+
+test('unconfirmed blocks, another copy, missing death and mixed attack targets cannot establish the same conclusions', () => {
+  const review = pressureReplay(states => {
+    states[1].annotations[0].details[0].valueInt32 = [23];
+    states[3].gameObjects[0].blockState = 'BlockState_Declared';
+    states[6].annotations.splice(-2);
+    states[7].gameObjects[0].attackInfo.targetId = 99;
+  });
+  const text = review.postGame.highlights.map(h => h.text).join(' ');
+  assert.doesNotMatch(text, /cast it|token blocked|Common Goal|total power/);
+  assert.match(text, /Temporal Conqueror blocked/);
+  assert.equal(pressureReplay(s => { s[7].gameObjects = []; }).finalCombat, null);
+});
+
+test('one-sided loss requires sustained evidence over consecutive turns and survives the series summary', () => {
+  const gameTrajectory = Array.from({ length: 11 }, (_, i) => ({
+    gameTurn: i + 1, you: { power: 2, life: 16, creatures: 1 },
+    opponent: { power: i < 6 ? 2 : (i === 10 ? 15 : 10), creatures: i < 6 ? 1 : 4, life: 21 }
+  }));
+  const review = { ...pressureReplay(), draftId: 'event', yourTurnsObserved: 5, gameTrajectory };
+  const prior = { ...review, id: 'prior', won: true, result: { won: true, winnerSeatId: 1 } };
+  const result = analyzePostGameReview(review, { relatedReviews: [prior] }).postGame;
+  assert.equal(result.gameShape.tier, 'one-sided');
+  assert.equal(result.gameVerdict.label, 'BOARD PRESSURE');
+  assert.equal(result.series.record, '1–1');
+  assert.match(result.verdict.summary, /15 power to your 2/);
+  for (const patch of [
+    { won: true }, { yourTurnsObserved: 3 }, { status: 'recording' },
+    { gameTrajectory: gameTrajectory.filter(t => t.gameTurn !== 9) },
+    { gameTrajectory: gameTrajectory.map(t => t.gameTurn < 11 ? { ...t, opponent: t.you } : t) },
+    { gameTrajectory: gameTrajectory.map(t => ({ ...t, opponent: { ...t.opponent, life: 3 } })) }
+  ]) assert.notEqual(gameShapeAnalysis({ ...review, ...patch }).tier, 'one-sided');
+});
+
+test('registered lists recover the precise recipe while explicit choices and event boundaries remain authoritative', () => {
+  const temur = { id: 'temur', name: 'Temur', available: true, mainDeck: [{ name: 'Spell', quantity: 23 }],
+    lands: [{ name: 'Island', quantity: 14 }, { name: 'Forest', quantity: 3 }] };
+  const izzet = { ...temur, id: 'izzet', name: 'Izzet', lands: [{ name: 'Island', quantity: 17 }] };
+  const builds = [izzet, temur];
+  const main = [...temur.lands, ...temur.mainDeck];
+  assert.equal(registeredBuild(main, builds, null), temur);
+  assert.equal(registeredBuild(main, builds, 'izzet'), izzet);
+  assert.equal(registeredBuild(main.slice(1), builds, null), null);
+  assert.equal(registeredBuild(main, [temur, { ...temur, id: 'other' }], null), null);
+  const deck = { source: 'Arena course deck', total: 40, cards: temur.mainDeck, lands: temur.lands, name: 'Izzet',
+    modeledBuild: { id: 'izzet', name: 'Izzet', cards: { Spell: 23, Island: 17 } } };
+  const legacy = { deck, id: 'loss', draftId: 'draft', completedAt: '2026-12-28', captureVersion: 7 };
+  const earlier = { ...legacy, id: 'win', completedAt: '2026-12-27', deck: { ...deck, name: 'Temur',
+    modeledBuild: { id: 'temur', name: 'Temur', cards: { Spell: 23, Island: 14, Forest: 3 } } } };
+  const repaired = replayDeck(legacy, [earlier]);
+  assert.equal(repaired.name, 'Temur');
+  assert.equal(buildDeviationAnalysis(repaired).differs, false);
+  assert.equal(replayDeck(legacy, [{ ...earlier, draftId: 'other' }]), deck);
+  assert.equal(replayDeck(legacy, [{ ...earlier, deck: { ...earlier.deck, lands: izzet.lands } }]), deck);
+  assert.equal(replayDeck({ ...legacy, deck: { ...deck, explicitSelection: true } }, [earlier]).name, 'Izzet');
+  assert.equal(deck.name, 'Izzet');
 });

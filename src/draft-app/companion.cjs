@@ -26,6 +26,8 @@ const {
   eventWrapUpVerdict,
   replaceRebuiltReviewInPlace,
   reviewDeckIdentity,
+  registeredBuild,
+  replayDeck,
   reviewEventGroups
 } = require('../draft/game-review.cjs');
 const { buildScryfallIndex, findScryfallCard } = require('../draft/scryfall.cjs');
@@ -99,6 +101,17 @@ function createDraftCompanion({
   let lanePreference = null;
   let poolExclusionPreference = null;
   let selectedBuildId = null;
+  let selectedBuildDraftId = null;
+  let sampleBuildId = null;
+
+  function explicitBuildId() {
+    if (sessionMode === 'demo') return sampleBuildId;
+    return selectedBuildDraftId === draftState.draftId ? selectedBuildId : null;
+  }
+
+  function activeBuildId(builds = currentDeckBuilds()) {
+    return registeredBuild(draftState.arenaDeck?.mainDeck, builds, explicitBuildId())?.id || null;
+  }
   let scryfallIndex = {};
   let scryfallState = {
     kind: 'loading',
@@ -248,15 +261,15 @@ function createDraftCompanion({
 
   function reviewDeckSnapshot() {
     const builds = currentDeckBuilds().filter((entry) => entry.available);
-    const build = builds.find((entry) => entry.id === selectedBuildId) || builds[0] || null;
     const arenaMain = draftState.arenaDeck?.mainDeck || [];
+    const build = registeredBuild(arenaMain, builds, explicitBuildId()) || builds[0] || null;
     const arenaSideboard = draftState.arenaDeck?.sideboard || [];
     const arenaTotal = arenaMain.reduce((total, card) => total + Number(card.quantity || 1), 0);
     const exact = arenaTotal >= 35;
     const main = exact
       ? arenaMain
       : [...(build?.mainDeck || []), ...(build?.lands || [])];
-    const identity = reviewDeckIdentity({ selectedBuild: build, selectedBuildId });
+    const identity = reviewDeckIdentity({ selectedBuild: build, selectedBuildId: explicitBuildId() });
     const scoredCandidates = [...(build?.mainDeck || []), ...(build?.cuts || []), ...(build?.excluded || [])];
     const candidateById = new Map(scoredCandidates.filter((card) => card.grpId).map((card) => [Number(card.grpId), card]));
     const candidateByName = new Map(scoredCandidates.map((card) => [String(card.name || '').toLowerCase(), card]));
@@ -278,6 +291,7 @@ function createDraftCompanion({
     return {
       source: exact ? 'Arena course deck' : 'Selected Pick 42 recipe',
       buildId: identity.buildId,
+      explicitSelection: Boolean(build && build.id === explicitBuildId()),
       name: identity.name,
       cards,
       lands,
@@ -374,7 +388,7 @@ function createDraftCompanion({
       draftId: legacy.draftId,
       setCode: legacy.setCode,
       format: legacy.format,
-      deck: legacy.deck,
+      deck: replayDeck(legacy, stored),
       sourceEvidence: legacy.sourceEvidence
     };
     replayTracker.arm(context);
@@ -568,6 +582,7 @@ function createDraftCompanion({
     lanePreference = saved.lanePreference || null;
     poolExclusionPreference = saved.poolExclusions || null;
     selectedBuildId = saved.selectedBuildId || null;
+    selectedBuildDraftId = saved.selectedBuildDraftId || null;
     if (saved.activeSetCode && !draftState.pack.length) applySetChange(saved.activeSetCode);
     prepFormat = saved.prepFormat || prepFormat;
     pendingRestore = null;
@@ -621,7 +636,7 @@ function createDraftCompanion({
       draftFormat: normalizeFormat(draftState.format),
       recommendations: presentDraftRecommendations(recommendations, gate),
       deckBuilds,
-      selectedBuildId,
+      selectedBuildId: activeBuildId(deckBuilds),
       pickPair,
       pickPairs,
       recommendationGate: gate,
@@ -730,6 +745,7 @@ function createDraftCompanion({
       decisionHistory.resetSample();
       decisionRecording = false;
       sessionMode = 'demo';
+      sampleBuildId = null;
       onDemoStart();
       reviewArmed = false;
       matchParser.reset();
@@ -764,13 +780,8 @@ function createDraftCompanion({
   }
 
   parser.on('state', (nextState) => {
-    const previousDraftId = draftState.draftId;
     if (decisionRecording) decisionHistory.observePool(nextState, sessionMode === 'demo', draftState);
     draftState = nextState;
-    if (previousDraftId && nextState.draftId && previousDraftId !== nextState.draftId) {
-      selectedBuildId = null;
-      settings.write({ selectedBuildId: null });
-    }
     // A live draft names its own set; follow it so images, links, and
     // readiness all point at what is actually being drafted.
     const liveSetCode = String(nextState.setCode || '').trim().toLowerCase();
@@ -831,9 +842,12 @@ function createDraftCompanion({
   // played from here on count, so an old match is never mistaken for a new one.
   function completeLogScan({ snapshot = false } = {}) {
     migrateLegacyDraftPreferences(draftState);
-    if (selectedBuildId && !currentDeckBuilds().some((build) => build.available && build.id === selectedBuildId)) {
-      selectedBuildId = null;
-      settings.write({ selectedBuildId: null });
+    // Wait for the whole historical scan before binding an old unscoped
+    // choice. Empty logs and unrelated courses never clear a saved choice.
+    if (selectedBuildId && !selectedBuildDraftId && draftState.draftId &&
+        currentDeckBuilds().some(b => b.available && b.id === selectedBuildId)) {
+      selectedBuildDraftId = draftState.draftId;
+      settings.write({ selectedBuildDraftId });
     }
     rebuildLatestLegacyReview();
     matchParser.reset();
@@ -868,6 +882,7 @@ function createDraftCompanion({
       ? saved.poolExclusions
       : null;
     selectedBuildId = String(saved.selectedBuildId || '').trim() || null;
+    selectedBuildDraftId = saved.selectedBuildDraftId || null;
     if (validSetCode(saved.activeSetCode) || sourceStore.available.length) {
       const restored = prepSetDefinition(validSetCode(saved.activeSetCode) ? saved.activeSetCode : sourceStore.available[0].code);
       if (restored.code !== currentSet.code) {
@@ -1041,14 +1056,18 @@ function createDraftCompanion({
     selectBuild(buildId) {
       const available = new Set(currentDeckBuilds().filter((build) => build.available).map((build) => build.id));
       if (available.has(buildId)) {
-        selectedBuildId = buildId;
-        settings.write({ selectedBuildId });
+        if (sessionMode === 'demo') sampleBuildId = buildId;
+        else if (draftState.draftId) {
+          selectedBuildId = buildId;
+          selectedBuildDraftId = draftState.draftId;
+          settings.write({ selectedBuildId, selectedBuildDraftId });
+        }
         onContextChanged();
         notify();
       }
       return viewModel();
     },
-    selectedBuildId: () => selectedBuildId,
+    selectedBuildId: () => activeBuildId(),
     pickPairFor: (cardName) => pickPairFor(String(cardName || '')),
     addTrophyDeck(payload) {
       const value = payload && typeof payload === 'object' ? payload : {};

@@ -1118,6 +1118,7 @@ button { color: inherit; }
 .review-stat-strip strong { margin-top: 6px; font-size: 15px; font-variant-numeric: tabular-nums; }
 .review-shape-stat.close strong { color: var(--gold); }
 .review-shape-stat.blowout strong { color: var(--violet); }
+.review-shape-stat.one-sided strong { color: var(--red); }
 .review-shape-stat.decisive strong { color: var(--green); }
 .review-shape-stat.live strong { color: var(--cyan); }
 .review-card { margin-top: 14px; padding: 18px; border: 1px solid var(--line); border-radius: 13px; background: rgba(250,248,245,.68); box-shadow: 0 8px 25px rgba(59,52,63,.04); }

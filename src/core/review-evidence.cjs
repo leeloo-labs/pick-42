@@ -10,6 +10,7 @@ const compact = card => ({ instanceId: card.instanceId, name: card.name });
 class ReviewEvidence {
   constructor() {
     this.milled = new Map();
+    this.selected = new Map();
     this.returnedLands = new Map();
     this.lands = new Map();
     this.triggers = new Map();
@@ -28,7 +29,10 @@ class ReviewEvidence {
     }
     this.combatTurn = turn;
     for (const obj of update.gameObjects || []) {
-      if (obj.attackState === 'AttackState_Attacking') this.attackers.add(Number(obj.instanceId));
+      if (obj.attackState === 'AttackState_Attacking' ||
+          (state.turn.step === 'Declare attackers' && obj.attackState === 'AttackState_Declared')) {
+        this.attackers.add(Number(obj.instanceId));
+      }
       else if (obj.attackState) this.attackers.delete(Number(obj.instanceId));
     }
     const annotations = update.annotations || [];
@@ -58,6 +62,28 @@ class ReviewEvidence {
         kind, turn, source: compact(source), target: compact(target), stateId: update.gameStateId, ...extra
       });
     };
+    // Only confirmed assignments count. A tentative block can be undone
+    // and an attacker may still deal damage through a block.
+    if (state.turn.step === 'Declare blockers' && state.turn.activeSeatId === 3 - seat) {
+      for (const patch of update.gameObjects || []) {
+        if (patch.blockState !== 'BlockState_Blocking') continue;
+        const blocker = card(Number(patch.instanceId));
+        if (!creature(blocker) || blocker.controllerSeatId !== seat || zone(blocker.zoneId) !== 'ZoneType_Battlefield') continue;
+        for (const id of blocker.blockingIds || []) {
+          const attacker = card(id);
+          if (!this.attackers.has(id) || !creature(attacker) || attacker.controllerSeatId !== 3 - seat
+              || attacker.attackState !== 'AttackState_Attacking' || attacker.blockState !== 'BlockState_Blocked'
+              || zone(attacker.zoneId) !== 'ZoneType_Battlefield') continue;
+          record('block', blocker, attacker, { power: attacker.power, toughness: attacker.toughness });
+        }
+      }
+    }
+    const opposingSpell = id => state.stack.find(c => c.instanceId === id &&
+      c.controllerSeatId === 3 - seat && c.objectType === 'GameObjectType_Card');
+    const resolvedTargets = id => {
+      const current = targetsOf(id);
+      return current.length ? current : retired.filter(t => t.spell === id).flatMap(t => t.ids);
+    };
     for (const a of annotations) {
       if (!has(a, 'ZoneTransfer')) continue;
       const from = zone(number(a, 'zone_src'));
@@ -66,12 +92,28 @@ class ReviewEvidence {
       for (const id of (a.affectedIds || []).map(Number)) {
         const previous = priorIds.get(id);
         if (move === 'SBA_Damage' && from === 'ZoneType_Battlefield' && to === 'ZoneType_Graveyard' && previous) deaths.add(previous);
+        if (from === 'ZoneType_Battlefield' && previous &&
+            ((move === 'Destroy' && to === 'ZoneType_Graveyard') || (move === 'Exile' && to === 'ZoneType_Exile'))) {
+          const victim = state.battlefield.find(c => c.instanceId === previous && c.controllerSeatId === seat);
+          const spell = opposingSpell(Number(a.affectorId));
+          if (creature(victim) && spell && resolvedTargets(spell.instanceId).includes(previous)) {
+            record('removal', spell, victim, { move });
+          }
+        }
         const target = own(id);
         if (!target) continue;
         const source = origin(Number(a.affectorId));
         if (move === 'Return' && from === 'ZoneType_Graveyard' && to === 'ZoneType_Hand' && /\bLand\b/.test(card(id)?.typeLine)) {
           record('landReturn', source, target);
           if (source) this.returnedLands.set(id, { source, turn, returned: target.name });
+        }
+        if (move === 'Put' && from === 'ZoneType_Library' && to === 'ZoneType_Hand' && source) {
+          this.selected.set(id, { source, turn });
+          record('toHand', source, target);
+        }
+        if (move === 'CastSpell' && from === 'ZoneType_Hand' && to === 'ZoneType_Stack') {
+          const selection = this.selected.get(previous);
+          if (selection) record('selectionCast', selection.source, target, { handId: previous, selectedTurn: selection.turn });
         }
         if (move === 'Mill' && to === 'ZoneType_Graveyard' && source) {
           this.milled.set(id, { source, turn });
@@ -97,15 +139,21 @@ class ReviewEvidence {
       const from = Number(a.affectorId);
       if (has(a, 'ResolutionStart')) resolving = from;
       if (has(a, 'ResolutionComplete')) resolving = null;
-      if (has(a, 'DamageDealt') && resolving && resolving !== from && a.affectedIds?.length === 1) {
+      if (has(a, 'DamageDealt') && resolving && a.affectedIds?.length === 1) {
         const victimId = Number(a.affectedIds[0]);
-        const targets = targetsOf(resolving);
-        if (!targets.length) targets.push(...retired.filter(t => t.spell === resolving).flatMap(t => t.ids));
+        const targets = resolvedTargets(resolving);
         const victim = state.battlefield.find(c => c.instanceId === victimId);
         const dealer = state.battlefield.find(c => c.instanceId === from);
         const amount = number(a, 'damage');
-        if (amount > 0 && deaths.has(victimId) && targets.includes(from) && targets.includes(victimId)
-            && creature(victim) && victim.controllerSeatId === 3 - seat && creature(dealer) && dealer.controllerSeatId === seat) {
+        if (!(amount > 0 && deaths.has(victimId) && targets.includes(victimId) && creature(victim))) continue;
+        const targetedDealer = targets.includes(from) && creature(dealer);
+        const spell = opposingSpell(resolving);
+        if (spell && victim.controllerSeatId === seat &&
+            (from === resolving || (targetedDealer && dealer.controllerSeatId === 3 - seat))) {
+          record('removal', spell, victim, { move: 'Damage', amount,
+            dealer: from === resolving ? null : compact(dealer) });
+        }
+        if (victim.controllerSeatId === 3 - seat && targetedDealer && dealer.controllerSeatId === seat) {
           record('assistedDamage', own(resolving), dealer, { victim: compact(victim), amount });
         }
       }
@@ -134,7 +182,11 @@ class ReviewEvidence {
     if (![1, 2].includes(attackingSeat)) return null;
     const attackers = board.filter(c => c.controllerSeatId === attackingSeat && this.attackers.has(c.instanceId));
     if (!attackers.length || !attackers.every(creature)) return null;
-    const blockers = board.filter(c => c.controllerSeatId === 3 - attackingSeat && c.blockState === 'BlockState_Blocking'
+    const declaring = turn.step === 'Declare attackers';
+    if (!declaring && attackers.some(c => c.attackState !== 'AttackState_Attacking')) return null;
+    const totalPower = attackers.every(c => Number.isFinite(c.power) && c.attackTargetId === 3 - attackingSeat)
+      ? attackers.reduce((sum, c) => sum + c.power, 0) : null;
+    const blockers = declaring ? [] : board.filter(c => c.controllerSeatId === 3 - attackingSeat && c.blockState === 'BlockState_Blocking'
       && creature(c) && c.blockingIds?.some(id => attackers.some(a => a.instanceId === id)));
     const unblocked = attackers.filter(c => c.blockState === 'BlockState_Unblocked');
     const verified = turn.step === 'Declare blockers' && unblocked.length
@@ -151,7 +203,7 @@ class ReviewEvidence {
     }
     return {
       turn: turn.number, attacking: attackingSeat === seat, attackers: attackers.map(compact),
-      blockers: blockers.map(compact), spells,
+      declaring, totalPower, blockers: blockers.map(compact), spells,
       unblocked: verified ? { count: unblocked.length, power: unblocked.reduce((sum, c) => sum + c.power, 0) } : null
     };
   }

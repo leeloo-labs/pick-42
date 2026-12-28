@@ -4,7 +4,7 @@ const { parseUntappedCsv } = require('./sources/untapped.cjs');
 const { GameReviewTracker, analyzePostGameReview, reviewEventGroups } = require('./game-review.cjs');
 const { parseArchetypeCorpus, trophyThreshold } = require('./archetype-corpus.cjs');
 const clone = (value) => JSON.parse(JSON.stringify(value));
-const PREFS = ['activeSetCode', 'prepFormat', 'lanePreference', 'poolExclusions', 'selectedBuildId'];
+const PREFS = ['activeSetCode', 'prepFormat', 'lanePreference', 'poolExclusions', 'selectedBuildId', 'selectedBuildDraftId'];
 const formats = ['any', 'premier', 'quick', 'traditional', 'pick-two', 'sealed', 'traditional-sealed'];
 const portableSettings = (value = {}) => Object.fromEntries(PREFS.filter((key) => key in value).map((key) => [key, value[key]]));
 const csvCell = (value) => '"' + String(value ?? '').replaceAll('"', '""') + '"';
@@ -53,6 +53,7 @@ function validateBackup(value) {
   if (safe.settings.prepFormat != null && !formats.includes(safe.settings.prepFormat)) throw new Error('Invalid draft format');
   if (safe.settings.lanePreference != null && (!['lock-no-splash', 'lock-splash', 'stay-open'].includes(safe.settings.lanePreference.mode) || !Array.isArray(safe.settings.lanePreference.colors || []))) throw new Error('Invalid lane preference');
   if (safe.settings.poolExclusions != null && !Array.isArray(safe.settings.poolExclusions.names)) throw new Error('Invalid pool preferences');
+  if (safe.settings.selectedBuildDraftId != null && (typeof safe.settings.selectedBuildDraftId !== 'string' || !safe.settings.selectedBuildId)) throw new Error('Invalid draft for build preference');
   if (safe.settings.selectedBuildId != null && typeof safe.settings.selectedBuildId !== 'string') throw new Error('Invalid build preference');
   if (!Array.isArray(safe.ratings) || !safe.corpus || !Array.isArray(safe.corpus.imported) || !Array.isArray(safe.corpus.manual)) throw new Error('Invalid imported data');
   const slots = new Set();
@@ -111,6 +112,7 @@ const mergeRecords = (current, incoming) => [...current, ...incoming.filter((ent
 function planRestore(current, incoming) {
   const ratings = incoming.ratings.filter((entry) => !current.ratings.some((old) => old.source === entry.source && old.format === entry.format && old.setCode === entry.setCode));
   const settings = { ...incoming.settings, ...current.settings };
+  if ('selectedBuildId' in current.settings && !current.settings.selectedBuildDraftId) delete settings.selectedBuildDraftId;
   const recipes = { ...incoming.recipes, ...current.recipes };
   const existingDeckIds = new Set([...current.corpus.imported, ...current.corpus.manual].map((deck) => deck.id));
   const imported = mergeRecords(current.corpus.imported, incoming.corpus.imported.filter((deck) => !existingDeckIds.has(deck.id)));
