@@ -442,7 +442,7 @@ function buildArchetypeContext(options) {
   };
 }
 
-function buildArchetypeContextExact({ pool = [], corpus, setCode = null, format = null, requiredColors = null }) {
+function buildArchetypeContextExact({ pool = [], corpus, setCode = null, format = null, requiredColors = null, supportedColors = null }) {
   const empty = (status, detail) => ({ available: false, status, score: 0, detail, confidence: 0 });
   if (!corpus?.decks?.length) return empty('missing', 'No archetype corpus imported');
   const summary = summarizeArchetypeCorpus(corpus, { setCode, format });
@@ -481,6 +481,10 @@ function buildArchetypeContextExact({ pool = [], corpus, setCode = null, format 
     // Keep other colors in the comparison population for specificity, but
     // only use a matching pair as the exemplar once the lane is established.
     if (requiredColors && (laneColors.length !== requiredColors.length || !requiredColors.every(color => laneColors.includes(color)))) continue;
+    // Shared staples can be distinctive in several trophy groups. Filter
+    // before choosing the best group so an unsupported pair never displaces
+    // a weaker, supported match. Explicit lane comparisons are authoritative.
+    if (supportedColors && (laneColors.length !== 2 || !laneColors.every(color => supportedColors.has(color)))) continue;
     const matches = [];
     let evidence = 0;
     for (const [key, poolCard] of poolCards) {
@@ -494,9 +498,10 @@ function buildArchetypeContextExact({ pool = [], corpus, setCode = null, format 
       }
     }
     const laneStrength = evidence + Math.min(3, matches.length) * 0.12;
+    if (matches.length < 2 || laneStrength < 0.55) continue;
     if (!best || laneStrength > best.laneStrength) best = { name, colors: laneColors, decks, outside, matches, evidence, laneStrength };
   }
-  if (!best || best.matches.length < 2 || best.laneStrength < 0.55) return empty('no-lane', 'The drafted pool does not yet match a corpus archetype reliably');
+  if (!best) return empty('no-lane', 'The drafted pool does not yet match a corpus archetype reliably');
 
   return { available: true, status: 'ready', allDecks, trophies, best, weightById, poolCards, copyEvidence: new Map() };
 }

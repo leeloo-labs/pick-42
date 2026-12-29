@@ -164,6 +164,7 @@ function createWoeLibrary() {
   add([23, 32, 26], 'Reset the Saga from the graveyard', 'If Celebrant is in your graveyard, Return Triumphant can bring it back before chapter III. Bounce your Saga with Celebrant’s entry trigger, scry 2 and keep the first creature exiled.');
   add(['W20', 58, 74], 'Recast the four-card bounce', 'Bargain Plans to cast Stopgap and return your own Tomeseeker. Cast the Tomeseeker again with a separate bargain payment to return Stopgap from your graveyard.');
   add([154, 'A221', 216], 'An extra Rat from the borrowed attacker', 'Take a nontoken creature with Fealty. After combat Burn Together can sacrifice it under your control. Totentanz makes a Rat even though the creature belonged to your opponent.');
+  add([127, 134, 216], 'Two permanents before combat', 'With Totentanz in play, sacrificing Veteran for one mana can put a Young Hero Role on Guest and create a Rat. Both count for celebration. A 3/3 Guest with trample can still get the Role’s +1/+1 counter when it attacks.');
   add([117, 114, 'W43'], 'Two shots from a Rat', 'With Tabby and Bombardment in play, sacrifice a Rat wearing a Wicked Role from the Sewer-Witch. The Role drains 1 and triggers Tabby to make another Rat, which can pay for a second shot.');
   let screened = 0;
   for (let i = 0; i < cards.length; i++) {

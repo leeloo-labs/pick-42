@@ -115,6 +115,8 @@ test('deck selection fills the high end and trims costly draw before comparable 
   const [build] = buildLimitedDecks({ ...late, pool, preferredLane: lane, seventeenLands });
   assert.equal(build.summary.total, 40);
   assert.ok(build.mainDeck.some(c => c.name === giant.name));
+  const [auto] = buildLimitedDecks({ ...late, pool, preferredLane: { ...lane, status: 'committed', mode: 'auto' }, seventeenLands });
+  assert.ok(auto.mainDeck.some(c => c.name === giant.name));
   assert.equal(build.mainDeck.find(c => c.name === court.name).quantity, 2);
   assert.match(build.cuts.find(c => c.name === court.name).reasons.join(), /copy 3/);
 });

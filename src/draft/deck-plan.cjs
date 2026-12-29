@@ -5,32 +5,68 @@
 const adventures = new Map(require('./synergies/woe-cards.json')
   .filter(c => c.adventure).map(c => [c.name, c.adventure]));
 
+function scryFilterLand(card) {
+  const text = card.rulesText || '';
+  return /\bLand\b/i.test(card.typeLine) && !/\benters[^.]*\btapped\b/i.test(text)
+    && /\bwhen [^.]*enters[^.]*, scry 1\b/i.test(text) && /\{T\}: Add \{C\}/i.test(text)
+    && /\{1\},? \{T\}: Add one mana of any color/i.test(text);
+}
+
+// Use the same payable faces for draft and construction. Keep the original
+// front face intact for mana, creature slots, and all source measurements.
+function supportRoles(card, setCode, payable) {
+  const adventure = card.adventure || card.cardFaces?.find(f => /\bAdventure\b/i.test(f.typeLine))
+    || (String(setCode).toUpperCase() === 'WOE' && adventures.get(card.name));
+  const playableAdventure = Boolean(adventure?.manaCost && payable(adventure));
+  const adventureText = playableAdventure ? adventure.oracleText || adventure.rulesText || '' : '';
+  const front = card.rulesText || '';
+  const text = (front + '\n' + adventureText).replace(/\b(?:each |target |an? )?opponents? creates? [^.\n]*/gi, '');
+  const creature = /\bCreature\b/i.test(card.typeLine);
+  const creatureToken = /\bcreate\b[^.\n]*\bcreature tokens?\b/i.test(text);
+  const tokenBurst = /\bcreate (?:two|three|four|five|X|\d{2,}|[2-9])\b[^.\n]*\bcreature tokens?/i.test(text);
+  const dies = /\b(?:nontoken )?creature you control dies\b|creature that died under your control this turn/i.test(front);
+  const selfSacrifice = creature && /sacrifice this creature\s*[:,]/i.test(front);
+  const teamAttack = /\bcreatures you control (?:get \+\d+\/|gain (?:menace|trample))/i.test(front);
+  const celebration = /\bcelebration\b|two or more nonland permanents entered the battlefield under your control this turn/i.test(front);
+  const outlet = /(?:^|[.,:\n—]\s*|you may )sacrifice (?:another |an? )(?:creature|permanent)\s*[:,.]|target creature you control [^.]+\. Then sacrifice it\b/i;
+  return {
+    adventure: Boolean(adventure), playableAdventure, adventureText,
+    creatureToken, dies, selfSacrifice,
+    tokenDeaths: dies && !/\bnontoken creature you control dies\b/i.test(front),
+    ratMaker: creatureToken && /\bcreate\b[^.\n]*\bRat creature tokens?\b/i.test(text),
+    teamAttack, celebration, pressurePayoff: teamAttack || celebration || dies,
+    teamTrick: !creature && /\bcreatures you control get \+\d+\/[^.]*until end of turn/i.test(front),
+    outlet: outlet.test(text),
+    treasure: /\bcreate\b[^.\n]*\bTreasure tokens?\b/i.test(text),
+    needsOutlet: /\bEnchantment\b/i.test(card.typeLine)
+      && /^when (?:this enchantment|[^.\n]+) is put into a graveyard from the battlefield, draw (?:two|three|four|\d+) cards\.?$/i.test(front.trim()),
+    enchantmentOutlet: /(?:^|\n)bargain\b|\bsacrifice (?:another |an? )(?:enchantment|permanent)\b|\bdestroy target enchantment\. If [^.]*you controlled\b/i.test(text),
+    upkeepCost: /beginning of your upkeep[^.]*sacrifice an artifact, enchantment, or token\. If you don['’]t, tap/i.test(front),
+    fodder: /\b(?:Artifact|Enchantment)\b/.test(card.typeLine) || /\bcreate\b[^.\n]*\btokens?\b/i.test(text),
+    multiplePermanents: tokenBurst || (creature && /\bwhen [^.]*enters[^.]*create [^.]*token/i.test(front)
+      && !/\bopponents? creates?\b/i.test(front))
+  };
+}
+
 function planRoles(card, setCode, payable) {
   const text = card.rulesText || '';
   const creature = /\bCreature\b/i.test(card.typeLine);
   const spell = !creature && /\b(?:Instant|Sorcery)\b/i.test(card.typeLine);
-  const adventure = card.adventure || card.cardFaces?.find(f => /\bAdventure\b/i.test(f.typeLine))
-    || (String(setCode).toUpperCase() === 'WOE' && adventures.get(card.name));
-  const playableAdventure = Boolean(adventure?.manaCost && payable(adventure));
   const attackReady = creature && !/\bdefender\b|enters[^.]*stun counter|can['’]t attack/i.test(text);
-  const tokenBurst = /\bcreate (?:two|three|four|five|X|\d{2,}|[2-9])\b[^.]*creature tokens/i.test(text);
-  const outlet = /(?:^|[.,:\n—]\s*|you may )sacrifice (?:another |an? )(?:creature|permanent)\s*[:,.]|target creature you control [^.]+\. Then sacrifice it\b/i;
   return {
+    ...supportRoles(card, setCode, payable),
     spell,
     noncreature: !creature && !/\bLand\b/i.test(card.typeLine),
     noncreaturePayoff: /whenever you cast a noncreature spell|reveal a noncreature,? nonland card/i.test(text),
-    adventure: Boolean(adventure),
-    playableAdventure,
     spellPayoff: /\bwhenever you cast (?:an? |your (?:first|second) )?instant or sorcery spell\b/i.test(text),
     bigSpellPayoff: /\bwhenever you cast a spell with mana value (?:5|five) or greater\b/i.test(text),
     bigSpell: card.manaValue >= 5,
     graveyardDamage: /deals? X damage to (?:target creature|any target).*cards in your graveyard.*instant.*sorcery/is.test(text),
     countsAdventures: /\bhave an Adventure\b/i.test(text),
     earlyAttacker: attackReady && card.manaValue <= 3 && (Number(card.printedPower) >= 2 || /\bhaste\b/i.test(text)),
-    temporaryTheft: /\bgain control of target (?:\w+ )?creature until end of turn\b/i.test(text),
-    outlet: outlet.test(text) || (playableAdventure && outlet.test(adventure.oracleText || adventure.rulesText || '')),
-    celebration: /\bcelebration\b|two or more nonland permanents entered the battlefield under your control this turn/i.test(text),
-    multiplePermanents: tokenBurst || (creature && /\bwhen [^.]*enters[^.]*create [^.]*token/i.test(text))
+    cheapAttacker: attackReady && card.manaValue > 0 && card.manaValue <= 2 && (Number(card.printedPower) >= 2 || /\b(?:flying|menace|haste)\b/i.test(text)),
+    defender: creature && /\bdefender\b/i.test(text),
+    temporaryTheft: /\bgain control of target (?:\w+ )?creature until end of turn\b/i.test(text)
   };
 }
 
@@ -39,15 +75,57 @@ function planRoles(card, setCode, payable) {
 function planCounts(cards) {
   const counts = { noncreature: 0, noncreaturePayoff: 0, spell: 0, adventure: 0, playableAdventure: 0, spellPayoff: 0, bigSpellPayoff: 0, bigSpell: 0, earlyAttacker: 0,
     artifactBody: 0, artifactPayoff: 0, fourPlus: 0,
-    outlet: 0, temporaryTheft: 0, celebration: 0, multiplePermanents: 0 };
-  for (const { roles } of cards) {
-    for (const key of Object.keys(counts)) if (roles[key]) counts[key]++;
+    outlet: 0, temporaryTheft: 0, celebration: 0, multiplePermanents: 0,
+    cheapAttacker: 0, creatureToken: 0, ratMaker: 0, teamAttack: 0, teamTrick: 0, pressurePayoff: 0 };
+  for (const { roles, quantity } of cards) {
+    for (const key of Object.keys(counts)) if (roles[key]) counts[key] += Number(quantity) || 1;
   }
   return counts;
 }
 
 function supportsSpells(counts) {
   return counts.spellPayoff >= 2 && counts.spell >= 8 && counts.spell + counts.playableAdventure >= 10;
+}
+
+// Require a way to turn extra bodies into damage. Tokens alone also occur
+// in slower decks. Only distinct card slots count toward the payoff floor.
+function supportsPressure(counts) {
+  return counts.creatureToken >= 4 && counts.cheapAttacker >= 3 && counts.pressurePayoff >= 2
+    && (counts.teamAttack > 0 || counts.celebration > 0);
+}
+
+function pressurePlan(counts) {
+  return supportsPressure(counts) && !supportsSpells(counts)
+    && !(counts.artifactBody >= 6 && counts.artifactPayoff >= 2)
+    && !(counts.noncreaturePayoff >= 2 && counts.noncreature >= 7);
+}
+
+function pressureFit(card, counts) {
+  const r = card.roles;
+  if (r.cheapAttacker) {
+    // Bound the total value of the early curve. Adding a ninth attacker
+    // should never erase the credit on the first eight.
+    const bonus = Math.min(3, 24 / (counts.cheapAttacker + 1));
+    return { score: Math.round(bonus * 10) / 10, detail: counts.cheapAttacker
+      + (counts.cheapAttacker === 1 ? ' other attacker' : ' other attackers') + ' at one or two mana' };
+  }
+  if (r.teamTrick && counts.teamTrick) {
+    return { score: -4, detail: 'another team pump already needs attackers' };
+  }
+  if (r.defender) return { score: -5, detail: 'defender cannot join the attack' };
+  if (r.celebration && counts.multiplePermanents >= 3) {
+    return { score: 2, detail: 'celebration rewards a wide attack' };
+  }
+  return null;
+}
+
+function celebrationFit(roles, counts) {
+  if (roles.celebration && counts.multiplePermanents) {
+    const n = counts.multiplePermanents;
+    return { score: Math.min(3, n), detail: n + (n === 1 ? ' card' : ' cards') + ' can enable celebration' };
+  }
+  if (roles.multiplePermanents && counts.celebration) return { score: 2, detail: 'can supply two permanents for celebration' };
+  return null;
 }
 
 function describePlan(counts) {
@@ -61,6 +139,10 @@ function describePlan(counts) {
   if (counts.noncreaturePayoff >= 2 && counts.noncreature >= 7) {
     return 'Spells · ' + counts.noncreature + ' noncreature spells support ' + counts.noncreaturePayoff + ' payoffs.';
   }
+  if (supportsPressure(counts)) {
+    const makers = counts.ratMaker >= 4 ? counts.ratMaker + ' Rat makers' : counts.creatureToken + ' creature token makers';
+    return 'Go wide · ' + counts.cheapAttacker + ' early attackers at one or two mana · ' + makers;
+  }
   if (counts.temporaryTheft && counts.outlet) return 'Temporary control · ' + counts.outlet + ' creature sacrifice outlet' + (counts.outlet === 1 ? '' : 's');
   if (counts.earlyAttacker >= 8) return 'Early pressure · ' + counts.earlyAttacker + ' potential attackers at three mana or less';
   return null;
@@ -68,10 +150,14 @@ function describePlan(counts) {
 
 // Construction points are bounded heuristics. They never change source
 // ratings. Counts describe the other cards in this proposed main deck.
-function planFit(card, counts) {
+function planFit(card, counts, pressure = false) {
   const r = card.roles;
   const reasons = [];
   const add = (score, detail) => reasons.push({ score, detail });
+  if (pressure) {
+    const fit = pressureFit(card, counts);
+    if (fit) add(fit.score, fit.detail);
+  }
   if (r.costlyDraw && counts.fourPlus >= 10) {
     add(-Math.min(8, 2 * (counts.fourPlus - 9)), counts.fourPlus + ' other spells at four mana or more');
   }
@@ -97,7 +183,7 @@ function planFit(card, counts) {
     'supports ' + counts.noncreaturePayoff + ' noncreature spell payoff' + (counts.noncreaturePayoff === 1 ? '' : 's'));
   if (r.spellPayoff) {
     const density = counts.spell + 0.5 * counts.playableAdventure;
-    const bonus = Math.min(10, Math.max(-4, Math.round((density - 5) * 1.5)));
+    const bonus = Math.min(pressure && !counts.spellPayoff ? 2 : 10, Math.max(-4, Math.round((density - 5) * 1.5)));
     if (bonus) add(bonus, counts.spell + ' instants and sorceries · ' + counts.playableAdventure + ' on-color Adventures');
   }
   if (r.graveyardDamage) {
@@ -109,13 +195,13 @@ function planFit(card, counts) {
     add(Math.min(6, counts.bigSpell * 2 - 3), counts.bigSpell + ' other cards with mana value 5 or greater');
   }
   if (r.bigSpell && counts.bigSpellPayoff) add(Math.min(2, counts.bigSpellPayoff), 'supports a mana value 5+ cast trigger');
-  if (counts.spellPayoff && (r.spell || r.playableAdventure) && !r.temporaryTheft) {
+  if (counts.spellPayoff && (!pressure || counts.spellPayoff >= 2) && (r.spell || r.playableAdventure) && !r.temporaryTheft) {
     add(Math.min(3, counts.spellPayoff) * (r.spell ? 1 : 0.5),
       (r.spell ? 'cast' : 'Adventure') + ' supports ' + counts.spellPayoff + ' spell payoff' + (counts.spellPayoff === 1 ? '' : 's'));
   }
-  if (r.multiplePermanents && counts.celebration) add(2, 'can supply two permanents for celebration');
-  if (r.celebration && counts.multiplePermanents) add(Math.min(3, counts.multiplePermanents), counts.multiplePermanents + ' cards can enable celebration');
+  const celebration = celebrationFit(r, counts);
+  if (celebration) add(celebration.score, celebration.detail);
   return { score: reasons.reduce((sum, reason) => sum + reason.score, 0), reasons };
 }
 
-module.exports = { planRoles, planCounts, supportsSpells, describePlan, planFit };
+module.exports = { supportRoles, scryFilterLand, planRoles, planCounts, supportsSpells, supportsPressure, pressurePlan, pressureFit, celebrationFit, describePlan, planFit };

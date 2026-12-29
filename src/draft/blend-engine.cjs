@@ -2,6 +2,7 @@
 
 const { normalizeCardName } = require('./csv.cjs');
 const { buildArchetypeContext, evaluateArchetypeSignal, normalizeFormat } = require('./archetype-corpus.cjs');
+const { supportRoles, scryFilterLand, planRoles, planCounts, pressurePlan, pressureFit, celebrationFit } = require('./deck-plan.cjs');
 
 // The single contextual model's fixed weights. These are product tuning, not
 // configuration: nothing outside this module may alter them, so blended scores
@@ -207,6 +208,9 @@ function rulesTextOf(card) {
 // are checked against Arena's card text, which keeps ability words such as
 // "Repartee —" and lists bare keywords such as "Increment".
 const LANE_THEMES = Object.freeze([
+  { setCode: 'woe', name: 'Rakdos', label: 'Rakdos Rats', test: card =>
+    cardPlayableInLane(card, ['B', 'R']).playable && (creatureSubtypes(card).includes('Rat')
+      || /\bRats?\b/.test(rulesTextOf(card) + ' ' + supportRoles(card, 'WOE', face => cardPlayableInLane(face, ['B', 'R']).playable).adventureText)) },
   { setCode: 'hob', name: 'Boros', label: 'Boros Dwarves', test: (card) => creatureSubtypes(card).includes('Dwarf') },
   { setCode: 'hob', name: 'Rakdos', label: 'Rakdos Amass', test: (card) => /\bamass/i.test(rulesTextOf(card)) },
   { setCode: 'hob', name: 'Golgari', label: 'Golgari Ferocious', test: (card) => /\bferocious\b/i.test(rulesTextOf(card)) },
@@ -283,6 +287,11 @@ function trophyWeight(format, count) {
   return normalizeFormat(format) === 'pick-two' ? clamp((count - 4) / 20, 0, 1) : 1;
 }
 
+// A dual land or a payable hybrid half alone does not commit a second color.
+function supportedColors(pool) {
+  return new Set(pool.flatMap(card => manaProfile(card).fixedColors));
+}
+
 function inferDraftLane({
   pool = [],
   seventeenLands = [],
@@ -330,13 +339,14 @@ function inferDraftLane({
   // A Pick Two trophy pattern can reinforce a pool leader or break a
   // tie, but cannot displace a stronger pair on its own.
   const lead = Math.max(...pairScores.map(pair => pair.poolScore));
-  const corpusContext = weight ? buildArchetypeContext({ pool, corpus: archetypeCorpus, setCode, format }) : null;
+  const corpusContext = weight ? buildArchetypeContext({ pool, corpus: archetypeCorpus, setCode, format, supportedColors: supportedColors(pool) }) : null;
   if (corpusContext?.best?.colors?.length === 2) {
     const corpusKey = pairKey(corpusContext.best.colors);
     const match = pairScores.find((pair) => pairKey(pair.colors) === corpusKey);
     const corpusConfidence = clamp((corpusContext.best.laneStrength - 0.35) / 1.65, 0, 1);
     if (match && (!pickTwo || match.poolScore === lead)) {
-      match.score += pickTwo ? weight * corpusConfidence * (corpusContext.influence || 1) : 2.4 + corpusConfidence * 1.8;
+      const bonus = pickTwo ? weight * corpusConfidence : 2.4 + corpusConfidence * 1.8;
+      match.score += bonus * (corpusContext.influence || 1);
     }
   }
 
@@ -382,7 +392,7 @@ function inferDraftLane({
     evidence: {
       colorDepth: Object.fromEntries(Object.entries(colorDepth).map(([color, value]) => [color, rounded(value)])),
       ...(pickTwo && { forcedCards: fullPool.length - pool.length, trophyWeight: rounded(weight, 2) }),
-      corpusMatch: corpusMatches ? corpusContext.best.archetype : null,
+      corpusMatch: corpusMatches ? corpusContext.best.name : null,
       runnerUp: pairScores[1]?.name || null
     }
   };
@@ -633,11 +643,20 @@ function explicitSubtypeRequirements(rulesText) {
     add(match[1], 'soft', 'for its typal payoff');
   }
   for (const match of text.matchAll(/\b(?:another|each)\s+([A-Z][A-Za-z'’-]+)/g)) {
-    add(match[1], 'soft', 'for its typal payoff');
+    // A spell with a base effect and an additional bonus still works at
+    // zero. For example, Spell Stutter already taxes the opponent two mana.
+    const optional = /an additional [^.\n]* for $/i.test(text.slice(0, match.index));
+    add(match[1], optional ? 'bonus' : 'soft', optional ? 'for the extra effect' : 'for its typal payoff');
     if (/^ tokens?\b/.test(text.slice(match.index + match[0].length))) {
       const requirement = found.get(singularSubtype(match[1]));
       if (requirement?.kind === 'soft') requirement.tokenOnly = true;
     }
+  }
+  for (const match of text.matchAll(/\b(?:[Ww]henever an? |[Tt]arget attacking )([A-Z][A-Za-z'’-]+) you control\b/g)) {
+    add(match[1], 'soft', 'for its combat ability');
+  }
+  for (const match of text.matchAll(/\bif you controlled an? ([A-Z][A-Za-z'’-]+) as you cast this spell/g)) {
+    add(match[1], 'bonus', 'for the extra effect');
   }
   if (/\bEquip abilities? you activate\b/i.test(text)) {
     add('Equipment', 'soft', 'for its equip payoff');
@@ -665,8 +684,9 @@ function selfSupportsPayoff(card, requirement) {
 // itself an Officer token, and an opponent's tokens are not our material.
 function tokenSubtypes(card) {
   const tokens = new Set();
-  for (const match of String(card.rulesText || '').matchAll(/\b[Cc]reate\s+([^.;\n]*?)\bcreature tokens?\b/g)) {
-    if (/\bopponents?\s*$/i.test(card.rulesText.slice(0, match.index))) continue;
+  const text = (card.rulesText || '') + '\n' + (card.roles?.adventureText || '');
+  for (const match of text.matchAll(/\b[Cc]reate\s+([^.;\n]*?)\bcreature tokens?\b/g)) {
+    if (/\bopponents?\s*$/i.test(text.slice(0, match.index))) continue;
     for (const name of match[1].match(/\b[A-Z][a-z][\w'’-]*\b/g) || []) tokens.add(name);
   }
   return tokens;
@@ -683,7 +703,20 @@ function artifactPayoff(card) {
   return /\bartifact creatures you control (?:get \+|have |gain |can't be blocked)/i.test(card.rulesText || '');
 }
 
-function analyzePoolSynergy(card, pool) {
+function withSupport(card, setCode, colors) {
+  if (card.roles?.adventureText !== undefined) return card;
+  const playable = colors || manaProfile(card).fixedColors;
+  const roles = planRoles({ ...card, manaValue: manaValue(card.manaCost) }, setCode, face => cardPlayableInLane(face, playable).playable);
+  return { ...card, roles: { ...roles, artifactBody: artifactBody(card), artifactPayoff: artifactPayoff(card) } };
+}
+
+function countSupport(pool, predicate) {
+  return pool.reduce((n, c) => n + (predicate(c.roles) ? Number(c.quantity) || 1 : 0), 0);
+}
+
+function analyzePoolSynergy(card, pool, { setCode, colors } = {}) {
+  card = withSupport(card, setCode, colors);
+  if (pool.some(entry => entry.roles?.adventureText === undefined)) pool = pool.map(entry => withSupport(entry, setCode, colors));
   const tokenCounts = new Map();
   const payoff = artifactPayoff(card);
   const body = artifactBody(card);
@@ -695,16 +728,52 @@ function analyzePoolSynergy(card, pool) {
     if (payoff && artifactBody(poolCard)) bodies += Number(poolCard.quantity) || 1;
     if (body && artifactPayoff(poolCard)) payoffs += Number(poolCard.quantity) || 1;
     const tokens = tokenSubtypes(poolCard);
-    for (const type of tokens) tokenCounts.set(type, (tokenCounts.get(type) || 0) + 1);
-    for (const subtype of new Set([...creatureSubtypes(poolCard), ...tokens])) counts.set(subtype, (counts.get(subtype) || 0) + 1);
-    if (/\bEquipment\b/i.test(String(poolCard.typeLine || ''))) counts.set('Equipment', (counts.get('Equipment') || 0) + 1);
-    if (createsEquipmentToken(poolCard)) counts.set('Equipment', (counts.get('Equipment') || 0) + 1);
+    const copies = Number(poolCard.quantity) || 1;
+    for (const type of tokens) tokenCounts.set(type, (tokenCounts.get(type) || 0) + copies);
+    for (const subtype of new Set([...creatureSubtypes(poolCard), ...tokens])) counts.set(subtype, (counts.get(subtype) || 0) + copies);
+    if (/\bEquipment\b/i.test(String(poolCard.typeLine || '')) || createsEquipmentToken(poolCard)) {
+      counts.set('Equipment', (counts.get('Equipment') || 0) + copies);
+    }
   }
 
   const requirements = explicitSubtypeRequirements(card.rulesText);
   const reasons = [];
   let score = 0;
   let hardMissing = false;
+  const add = (points, detail) => {
+    if (!points) return;
+    score += points;
+    reasons.push({ score: points, detail });
+  };
+  const countRole = predicate => countSupport(pool, predicate);
+  const cards = n => n + (n === 1 ? ' card' : ' cards');
+  const r = card.roles;
+  if (r.needsOutlet) {
+    const outlets = countRole(p => p.enchantmentOutlet);
+    add(Math.min(2, 3 * outlets - 9), cards(outlets) + ' can put this enchantment in the graveyard');
+  }
+  if (r.enchantmentOutlet && countRole(p => p.needsOutlet)) add(2, 'can trigger a drafted draw enchantment');
+  if (r.upkeepCost) {
+    const fuel = countRole(p => p.fodder) + Number(r.playableAdventure && r.fodder);
+    add(Math.min(0, fuel - 5) * 1.5, cards(fuel) + ' can supply the upkeep sacrifice');
+  }
+  if (r.teamAttack) {
+    const makers = countRole(p => p.creatureToken);
+    add(Math.min(3, makers), cards(makers) + ' can make extra attackers');
+  }
+  if (r.creatureToken && countRole(p => p.teamAttack)) add(1, 'adds a body for a team attack bonus');
+  if (r.dies) {
+    const outlets = countRole(p => p.selfSacrifice || p.outlet);
+    add(Math.min(3, outlets), cards(outlets) + ' can sacrifice creatures');
+    if (r.tokenDeaths) {
+      const makers = countRole(p => p.creatureToken);
+      add(Math.min(3, makers * 0.5), makers + ' token maker' + (makers === 1 ? '' : 's') + ' · token deaths count');
+    }
+  }
+  if (r.selfSacrifice || r.outlet) {
+    const payoffs = countRole(p => p.dies);
+    add(Math.min(3, payoffs), payoffs + ' creature death payoff' + (payoffs === 1 ? '' : 's'));
+  }
   if (bodies >= 2) {
     const bonus = Math.min(8, bodies - 1);
     score += bonus;
@@ -723,15 +792,16 @@ function analyzePoolSynergy(card, pool) {
       if (!count) continue;
     }
     if (!count) {
-      if (selfSupportsPayoff(card, requirement)) continue;
+      if (requirement.kind === 'bonus' || selfSupportsPayoff(card, requirement)) continue;
       const penalty = requirement.kind === 'hard' ? -20 : -7;
       score += penalty;
       hardMissing ||= requirement.kind === 'hard';
       reasons.push({ score: penalty, detail: `no ${requirement.subtype} ${requirement.detail}` });
     } else {
-      const bonus = requirement.kind === 'hard' ? Math.min(4, 1.5 + count) : Math.min(6, count * 1.5);
+      const bonus = requirement.kind === 'hard' ? Math.min(4, 1.5 + count)
+        : requirement.kind === 'bonus' ? Math.min(3, count) : Math.min(6, count * 1.5);
       score += bonus;
-      const material = requirement.subtype + (requirement.tokenOnly ? ' token source' : '');
+      const material = requirement.subtype + (requirement.tokenOnly ? ' token source' : tokenCounts.has(requirement.subtype) ? ' source' : '');
       reasons.push({ score: bonus, detail: `${count} ${material}${count === 1 ? '' : 's'} ${requirement.detail}` });
     }
   }
@@ -745,7 +815,7 @@ function analyzePoolSynergy(card, pool) {
       if (!produced.has(requirement.subtype) && (requirement.tokenOnly || !candidateTraits.has(requirement.subtype))) continue;
       const key = `${requirement.subtype}:${requirement.kind}`;
       const previous = reciprocal.get(key) || { ...requirement, count: 0 };
-      previous.count += 1;
+      previous.count += Number(poolCard.quantity) || 1;
       reciprocal.set(key, previous);
     }
   }
@@ -766,6 +836,12 @@ function analyzePoolSynergy(card, pool) {
     if (!support.score) continue;
     score += support.score;
     reasons.push({ score: support.score, detail: `${support.count} ${tag} enabler${support.count === 1 ? '' : 's'} in pool` });
+  }
+  // Team buffs, death triggers and subtype payoffs can all reference the
+  // very same tokens. Keep the combined support bounded and inspectable.
+  if (score > 8) {
+    reasons.push({ score: 8 - score, detail: 'overlapping synergy bonuses', cap: true });
+    score = 8;
   }
   return { score, reasons, requirements, hardMissing };
 }
@@ -1004,6 +1080,7 @@ function strategyRoleScores(card, interactionRole = analyzeCardRole(card)) {
 
 function manaFixingColors(card) {
   const text = String(card.rulesText || '');
+  if (/\bLand\b/i.test(card.typeLine) && /\{1\},? \{T\}: Add one mana of any color/i.test(text)) return [];
   if (/add one mana of any color/i.test(text)) return DRAFT_COLORS;
   const colors = [];
   for (const clause of text.match(/\bAdd\b[^.\n]*/gi) || []) {
@@ -1014,7 +1091,8 @@ function manaFixingColors(card) {
 
 function fixingAdjustment(card, priority, laneFit = null) {
   if (/\bBasic Land\b/i.test(String(card.typeLine || ''))) return 0;
-  if (laneFit?.classification === 'partial-land' && laneFit.tier > 0) return 0;
+  if (laneFit?.classification === 'partial-land' || laneFit?.playable === false) return 0;
+  if (scryFilterLand(card)) return 2.8 * (clamp(priority) / 100);
   const fixing = manaFixingColors(card);
   if (fixing.length < 2) return 0;
   const base = /\bLand\b/i.test(String(card.typeLine || '')) ? 2.8 : 2;
@@ -1131,6 +1209,22 @@ function signed(value) {
   return `${result >= 0 ? '+' : ''}${result}`;
 }
 
+// A high historical draw delta is not a promise that a six-drop can be
+// cast, or that a build-around has an outlet. Leave the metric, confidence,
+// raw ranking and negative evidence intact. Only scale the positive bonus.
+function contextualImpact(impact, card, roles, support, pickIndex) {
+  const full = { score: impact.score, detail: 'draw impact' };
+  if (impact.score <= 0) return full;
+  if (roles.needsOutlet) {
+    const outlets = countSupport(support, roles => roles.enchantmentOutlet);
+    if (outlets < 3) return { score: impact.score * (1 + outlets) / 4, detail: 'draw impact · limited ways to trigger the draw' };
+  }
+  const value = manaValue(card.manaCost);
+  if (value < 6 || pickIndex > 9 || roles.playableAdventure || /cycling\b|\{X\}/i.test(card.rulesText || '')) return full;
+  const early = clamp((10 - pickIndex) / 7, 0, 1);
+  return { score: impact.score * (1 - early * 0.65), detail: 'draw impact · reduced early at ' + value + ' mana' };
+}
+
 function mainPlanFit(card) {
   if (card.duplicate?.sideboard) return false;
   if (card.poolPlan?.previouslyExcluded && !card.poolPlan.reconsidered) return false;
@@ -1239,7 +1333,10 @@ function scoreDraftPack({
   const weight = trophyWeight(format, choices.length);
   const archetypeContext = stayOpen || !weight ? { available: false } : buildArchetypeContext({
     pool: choices, corpus: archetypeCorpus, setCode, format,
-    requiredColors: laneIsEstablished || (pickTwo && draftLane.status === 'leaning') ? draftLane.colors : null
+    // A manually supplied lane can ask for a specific comparison. An
+    // automatic lean must still have evidence for both colors.
+    supportedColors: laneIsEstablished && draftLane.mode !== 'auto' ? null : supportedColors(choices),
+    requiredColors: laneIsEstablished || draftLane.status === 'leaning' ? draftLane.colors : null
   });
   const colorContext = laneIsEstablished
     ? {
@@ -1256,6 +1353,12 @@ function scoreDraftPack({
   const curvePool = draftLane.status !== 'open' && draftLane.colors?.length === 2
     ? pool.filter(entry => cardPlayableInLane(entry, draftLane.colors).playable) : pool;
   const profile = curveProfile(curvePool);
+  const supportColors = draftLane.status === 'open' ? null : draftLane.colors;
+  const support = curvePool.map(entry => withSupport(entry, setCode, supportColors));
+  const plan = planCounts(support);
+  const goWide = laneIsEstablished && pressurePlan(plan);
+  const earlyColors = !stayOpen && !laneIsEstablished && !colorContext.established && pickIndex <= 4
+    ? supportedColors(choices) : null;
   const scoredCards = cards.map((card, packIndex) => {
     const key = normalizeCardName(card.name);
     const lands = landsByName.get(key) || null;
@@ -1285,7 +1388,15 @@ function scoreDraftPack({
           newColors: laneFit.profile?.colors || evaluatedFit.newColors
         }
       : evaluatedFit;
-    const synergy = analyzePoolSynergy(card, pool);
+    const candidate = withSupport(card, setCode, supportColors);
+    const synergy = analyzePoolSynergy(candidate, support);
+    if (laneFit.playable && !synergy.hardMissing) {
+      const celebration = celebrationFit(candidate.roles, plan);
+      if (celebration) {
+        synergy.score += celebration.score;
+        synergy.reasons.push(celebration);
+      }
+    }
     const baseFlexibility = flexibilityScore(card, fit, colorContext);
     const flexibility = synergy.hardMissing ? Math.min(30, baseFlexibility) : baseFlexibility;
     const curve = curveScore(card, profile);
@@ -1293,28 +1404,37 @@ function scoreDraftPack({
     const role = analyzeCardRole(card);
     const strategyRoles = strategyRoleScores(card, role);
     const impact = cardImpactAdjustment(lands, tapped, source17Weight, PHILOSOPHY.powerPriority);
+    const drawEffect = contextualImpact(impact, card, candidate.roles, support, pickIndex);
     const archetype = evaluateArchetypeSignal({ card, context: archetypeContext });
     const duplicate = duplicateAdjustment(card, pool, role);
     const poolPlan = excludedCardPlan(card, excludedNames, dataScore, synergy, role);
 
     const colorScale = fit.score < 50 ? 0.42 : 0.16;
-    const colorDelta = (fit.score - 50) * (PHILOSOPHY.colorDiscipline / 100) * colorContext.confidence * colorScale;
+    // A small tiebreaker for staying in a single color before a pair
+    // exists. No cost for exploring a different color.
+    const continuity = earlyColors?.size === 1 && !/\bLand\b/i.test(card.typeLine)
+      && fit.colors.length && cardPlayableInLane(card, earlyColors).playable;
+    const colorDelta = continuity ? 1.75 : (fit.score - 50) * (PHILOSOPHY.colorDiscipline / 100) * colorContext.confidence * colorScale;
+    const colorReason = continuity ? 'shares the first color · ' + [...earlyColors][0] : fit.reason;
     const openDelta = (flexibility - 50) * (PHILOSOPHY.stayOpen / 100) * (1 - commitment) * 0.13;
     const pressure = curvePressure(card, profile, dataScore, {
       timing: clamp((pickIndex - 8) / 17, 0, 1), playable: laneFit.playable && !synergy.hardMissing && !poolPlan.previouslyExcluded,
       premium: role.kind === 'premium-removal'
     });
     const baseCurve = (curve - 50) * (PHILOSOPHY.curveDiscipline / 100) * commitment * 0.1;
-    const curveDelta = pressure.score + (pressure.score < 0 ? Math.min(0, baseCurve) : baseCurve);
-    const curveDetail = pressure.score ? pressure.detail : creatureCurveReason(card, curveDelta);
+    const attackFit = goWide && laneFit.playable && !synergy.hardMissing && dataScore >= 40
+      && (!candidate.roles.cheapAttacker || plan.cheapAttacker < 8) ? pressureFit(candidate, plan) : null;
+    const curveDelta = pressure.score + (pressure.score < 0 ? Math.min(0, baseCurve) : baseCurve) + (attackFit?.score || 0);
+    const curveDetail = attackFit ? 'go wide · ' + attackFit.detail : pressure.score ? pressure.detail : creatureCurveReason(card, curveDelta);
     const signalDelta = (urgency - 50) * (PHILOSOPHY.signalSensitivity / 100) * 0.08;
     const synergyDelta = synergy.score * (PHILOSOPHY.synergyPriority / 100);
     const interactionDelta = role.score * (PHILOSOPHY.interactionPriority / 100);
-    const impactDelta = impact.score;
+    const impactDelta = drawEffect.score;
     const creatureDelta = roleAdjustment(card, pool);
     const aggressionDelta = strategyRoles.aggression.score * (PHILOSOPHY.aggressionPriority / 100);
     const controlDelta = strategyRoles.control.score * (PHILOSOPHY.controlPriority / 100);
     const fixingDelta = fixingAdjustment(card, PHILOSOPHY.fixingPriority, laneFit);
+    const fixingDetail = scryFilterLand(card) ? 'untapped scry 1 · pay one to filter' : 'mana fixing';
     const rarityDelta = rarityAdjustment(rarity, PHILOSOPHY.rarityPriority, confidence);
     const archetypeDelta = archetype.available ? archetype.score * weight * (clamp(PHILOSOPHY.archetypePriority) / 100) : 0;
     const laneDelta = laneFit.score;
@@ -1328,8 +1448,10 @@ function scoreDraftPack({
     // card adjustment for the short explanation, without repeating IIH flags.
     const highlights = [
       [laneDelta, !laneFit.playable && draftLane.status !== 'open' && laneFit.detail],
-      ...synergy.reasons.map(reason => [reason.score * PHILOSOPHY.synergyPriority / 100, reason.detail]),
-      [interactionDelta, role.detail], [fixingDelta, 'mana fixing'],
+      ...synergy.reasons.filter(reason => !reason.cap).map(reason => [reason.score * PHILOSOPHY.synergyPriority / 100, reason.detail]),
+      [interactionDelta, role.detail], [fixingDelta, fixingDetail],
+      [colorDelta, continuity && colorReason],
+      [impactDelta, drawEffect.score !== impact.score && drawEffect.detail],
       [curveDelta, curveDetail]
     ].filter(([value, detail]) => detail && Math.abs(value) >= 0.6);
     const highlight = highlights.sort(([a], [b]) => Math.abs(b) - Math.abs(a))[0];
@@ -1357,14 +1479,15 @@ function scoreDraftPack({
     if (lands?.gihWinRate !== null && lands?.gihWinRate !== undefined) reasons.push(`17L ${rounded(lands.gihWinRate)}% ${lands.winRateBasis || 'GIH'}`);
     if (Number.isFinite(tapped?.inHandWinRate)) reasons.push(`Untapped ${rounded(tapped.inHandWinRate)}% in-hand${tapped.sampleSizeAdjusted ? ' (adjusted)' : ''}`);
     if (score !== null) {
-      if (Math.abs(colorDelta) >= 0.6) reasons.push(`${signed(colorDelta)} ${fit.reason}`);
+      if (Math.abs(colorDelta) >= 0.6) reasons.push(`${signed(colorDelta)} ${colorReason}`);
       if (Math.abs(openDelta) >= 0.6) reasons.push(`${signed(openDelta)} flexibility`);
-      if (Math.abs(curveDelta) >= 0.6) reasons.push(`${signed(curveDelta)} curve${pressure.score ? ' · ' + curveDetail : ''}`);
+      if (Math.abs(curveDelta) >= 0.6) reasons.push(`${signed(curveDelta)} curve${pressure.score || attackFit ? ' · ' + curveDetail : ''}`);
       if (Math.abs(interactionDelta) >= 0.6) reasons.push(`${signed(interactionDelta)} ${role.detail}`);
-      if (Math.abs(impactDelta) >= 0.6) reasons.push(`${signed(impactDelta)} draw impact`);
+      if (Math.abs(impactDelta) >= 0.6 || drawEffect.score !== impact.score) reasons.push(`${signed(impactDelta)} ${drawEffect.detail}`);
       if (Math.abs(aggressionDelta) >= 0.6 && strategyRoles.aggression.detail) reasons.push(`${signed(aggressionDelta)} Contextual: ${strategyRoles.aggression.detail}`);
       if (Math.abs(controlDelta) >= 0.6 && strategyRoles.control.detail) reasons.push(`${signed(controlDelta)} Contextual: ${strategyRoles.control.detail}`);
-      if (Math.abs(fixingDelta) >= 0.6) reasons.push(`${signed(fixingDelta)} Contextual: flexible mana fixing`);
+      if (Math.abs(fixingDelta) >= 0.6) reasons.push(scryFilterLand(card)
+        ? `${signed(fixingDelta)} ${fixingDetail}` : `${signed(fixingDelta)} Contextual: flexible mana fixing`);
       if (Math.abs(rarityDelta) >= 0.6) reasons.push(`${signed(rarityDelta)} Contextual: rarity ceiling prior`);
     }
     if (isBasicLand) reasons.push('Basic land · not ranked');
@@ -1392,6 +1515,7 @@ function scoreDraftPack({
         drawImpact: rounded(impact.value),
         drawImpactConfidence: rounded(impact.confidence * 100, 0),
         drawImpactAdjusted: rounded(impact.confidenceAdjustedValue),
+        drawImpactScore: rounded(impact.score),
         impactFlag: impact.flag,
         impactSources: impact.sources,
         archetype
@@ -1420,7 +1544,7 @@ function scoreDraftPack({
         acceptedColors: colorContext.acceptedColors,
         confidence: rounded(colorContext.confidence * 100, 0),
         classification: fit.classification,
-        reason: fit.reason,
+        reason: colorReason,
         colors: fit.colors,
         newColors: fit.newColors
       },

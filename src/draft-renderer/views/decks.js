@@ -318,7 +318,7 @@ function renderDeckBuilder() {
   for (const land of build.lands) {
     const row = element('div', 'mana-source-row');
     const copy = element('div');
-    copy.append(element('strong', '', `${land.quantity}× ${land.name}`), element('small', '', `${(land.colors || []).join('/')} source${land.quantity === 1 ? '' : 's'}`));
+    copy.append(element('strong', '', `${land.quantity}× ${land.name}`), element('small', '', land.utility || `${(land.colors || []).join('/')} source${land.quantity === 1 ? '' : 's'}`));
     row.append(copy, element('span', '', land.basic ? 'BASIC' : 'POOL'));
     manaList.append(row);
   }

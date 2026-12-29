@@ -2,7 +2,7 @@
 
 const { buildArchetypeContext, trophyCopies, normalizeFormat } = require('./archetype-corpus.cjs');
 const { normalizeCardName } = require('./csv.cjs');
-const { planRoles, planCounts, supportsSpells, describePlan, planFit } = require('./deck-plan.cjs');
+const { planRoles, planCounts, supportsSpells, supportsPressure, pressurePlan, describePlan, planFit, scryFilterLand } = require('./deck-plan.cjs');
 const {
   analyzeCardRole,
   analyzePoolSynergy,
@@ -129,7 +129,8 @@ function scorePoolCards({ cards, seventeenLands, untapped, archetype, setCode })
     const value = manaValue(card.manaCost);
     const roles = { ...cardRoles(card), ...planRoles({ ...card, manaValue: value }, setCode, face => canPlay(face, archetype.colors)) };
     const sourceValue = source?.dataScore ?? 32;
-    const roleValue = (source?.adjustments?.interaction || 0) + (source?.adjustments?.impact || 0);
+    // The draft's opening-pick hedge disappears once all cards are known.
+    const roleValue = (source?.adjustments?.interaction || 0) + (source?.metrics?.drawImpactScore || 0);
     const burden = splashBurden(card, archetype);
     return {
       ...card,
@@ -198,7 +199,7 @@ function constructionPlan(card, selected, context, profile = curveProfile(select
   return { duplicate, curve, trophies, score: copyScore + curve.score };
 }
 
-function marginalValue(card, selected, archetype, context, profile, counts, plan, creatureTarget) {
+function marginalValue(card, selected, archetype, context, profile, counts, plan, creatureTarget, pressure) {
   const desiredCurve = { '1': 2, '2': 5, '3': 4, '4': 2, '5+': 2 };
   let value = card.deckValue;
 
@@ -218,27 +219,28 @@ function marginalValue(card, selected, archetype, context, profile, counts, plan
 
   value += constructionPlan(card, selected, context, profile).score;
   value += analyzePoolSynergy(card, selected).score;
-  value += planFit(card, plan).score;
+  value += planFit(card, plan, pressure).score;
   if (archetype.splashColors.length && card.splashBurden) value -= card.splashBurden * 0.5;
   return value;
 }
 
 function evaluateDeck(deck, context) {
+  const pressure = pressurePlan(planCounts(deck));
   const values = deck.map((card, index) => {
     const rest = deck.filter((_, other) => other !== index);
     const synergy = analyzePoolSynergy(card, rest);
-    const fit = planFit(card, planCounts(rest));
+    const fit = planFit(card, planCounts(rest), pressure);
     const value = card.deckValue + synergy.score + fit.score + constructionPlan(card, deck.slice(0, index), context).score;
     return { card, value, unsupported: synergy.hardMissing || fit.score < 0 };
   });
   return { values, total: values.reduce((sum, entry) => sum + entry.value, 0) };
 }
 
-function assembleSpells(scoredCards, archetype, context, target, spells) {
+function assembleSpells(scoredCards, archetype, context, target, strategy) {
   const selected = [];
   const available = [...scoredCards];
   const eligibleCreatureCount = available.filter((card) => card.roles.creature).length;
-  const creatureTarget = Math.min(spells ? 10 : 14, eligibleCreatureCount);
+  const creatureTarget = Math.min(strategy === 'spells' ? 10 : strategy === 'pressure' ? 15 : 14, eligibleCreatureCount);
 
   // The pool is fixed for one sort. Score each candidate once per pass,
   // preserving the tie-breaks and the order used by the swap search.
@@ -246,7 +248,7 @@ function assembleSpells(scoredCards, archetype, context, target, spells) {
     const counts = selectionCounts(selected);
     const profile = curveProfile(selected);
     const plan = planCounts(selected);
-    const scores = new Map(cards.map(card => [card, marginalValue(card, selected, archetype, context, profile, counts, plan, creatureTarget)]));
+    const scores = new Map(cards.map(card => [card, marginalValue(card, selected, archetype, context, profile, counts, plan, creatureTarget, strategy === 'pressure')]));
     cards.sort((a, b) => scores.get(b) - scores.get(a) || a.poolIndex - b.poolIndex);
   };
   function reserve(role, minimum) {
@@ -260,9 +262,11 @@ function assembleSpells(scoredCards, archetype, context, target, spells) {
   }
   // Seed a competing shell with real spells so its creatures have actual
   // support during selection. It must still beat the ordinary build below.
-  if (spells) {
+  if (strategy === 'spells') {
     reserve('spell', 8);
     reserve('spellPayoff', 2);
+  } else if (strategy === 'pressure') {
+    reserve('cheapAttacker', 8);
   }
   reserve('creature', creatureTarget);
 
@@ -278,9 +282,11 @@ function assembleSpells(scoredCards, archetype, context, target, spells) {
     const before = evaluateDeck(selected, context);
     let best = null;
     const support = planCounts(selected);
+    const wide = pressurePlan(support);
     const reconsider = new Set(available.filter(c =>
-      (c.roles.artifactPayoff || c.roles.spellPayoff || c.roles.bigSpellPayoff || c.roles.graveyardDamage || c.roles.temporaryTheft)
-      && planFit(c, support).score >= 0));
+      (c.roles.artifactPayoff || c.roles.spellPayoff || c.roles.bigSpellPayoff || c.roles.graveyardDamage || c.roles.temporaryTheft
+        || (wide && (c.roles.pressurePayoff || c.roles.creatureToken || (c.roles.cheapAttacker && support.cheapAttacker < 8))))
+      && planFit(c, support, wide).score >= 0));
     // Keep the extra search small for Sealed, which evaluates ten pairs.
     const fringe = new Set();
     if (reconsider.size) {
@@ -312,18 +318,31 @@ function assembleSpells(scoredCards, archetype, context, target, spells) {
 }
 
 function selectSpells(scoredCards, archetype, context, target) {
-  const normal = assembleSpells(scoredCards, archetype, context, target, false);
-  if (scoredCards.length <= target || !supportsSpells(planCounts(scoredCards))) return normal;
-  const spells = assembleSpells(scoredCards, archetype, context, target, true);
-  const counts = selectionCounts(spells.selected);
-  if (!supportsSpells(planCounts(spells.selected)) || counts.bodies < 11 || counts.interaction < 4) return normal;
-  return evaluateDeck(spells.selected, context).total > evaluateDeck(normal.selected, context).total ? spells : normal;
+  const normal = assembleSpells(scoredCards, archetype, context, target, 'balanced');
+  if (scoredCards.length <= target) return normal;
+  const available = planCounts(scoredCards);
+  const options = [normal];
+  if (supportsSpells(available)) {
+    const spells = assembleSpells(scoredCards, archetype, context, target, 'spells');
+    const counts = selectionCounts(spells.selected);
+    if (supportsSpells(planCounts(spells.selected)) && counts.bodies >= 11 && counts.interaction >= 4) options.push(spells);
+  }
+  if (supportsPressure(available)) {
+    const wide = assembleSpells(scoredCards, archetype, context, target, 'pressure');
+    const counts = planCounts(wide.selected);
+    if (pressurePlan(counts) && counts.cheapAttacker >= 5) options.push(wide);
+  }
+  // Seeds only propose a list. Compare every complete list with the same
+  // evaluator and only the enablers that survived the final cuts.
+  if (options.length === 1) return normal;
+  return options.map(option => ({ option, score: evaluateDeck(option.selected, context).total }))
+    .sort((a, b) => b.score - a.score)[0].option;
 }
 
 function constructionEvidence(card, deck, context, index = -1) {
   const rest = deck.filter((_, other) => other !== index);
   const synergy = analyzePoolSynergy(card, rest);
-  const fit = planFit(card, planCounts(rest));
+  const fit = planFit(card, planCounts(rest), pressurePlan(planCounts(deck)));
   const plan = constructionPlan(card, index < 0 ? deck : deck.slice(0, index), context);
   const { duplicate, curve, trophies } = plan;
   const legend = /\bLegendary\b/i.test(card.typeLine || '');
@@ -384,6 +403,7 @@ function colorDemand(selected, archetype) {
   const demand = Object.fromEntries(archetype.colors.map((color) => [color, 0]));
   const earlyCards = Object.fromEntries(archetype.colors.map((color) => [color, 0]));
   const doublePips = Object.fromEntries(archetype.colors.map((color) => [color, 0]));
+  const demanding = new Set();
   const coloredCards = Object.fromEntries(archetype.colors.map((color) => [color, 0]));
 
   for (const card of selected) {
@@ -403,13 +423,30 @@ function colorDemand(selected, archetype) {
       coloredCards[color] += 1;
       if (card.manaValue <= 2) earlyCards[color] += 1;
       if (pips >= 2) doublePips[color] += 1;
+      if (pips >= 3 || (pips >= 2 && card.manaValue <= 3)) demanding.add(color);
     }
   }
-  return { demand, earlyCards, doublePips, coloredCards };
+  return { demand, earlyCards, doublePips, coloredCards, demanding };
 }
 
 function isBasicFetchLand(card) {
   return isLand(card) && /search your library for a basic land/i.test(String(card.rulesText || ''));
+}
+
+// An untapped scry land can spend another mana to filter. It supplies
+// colorless by itself. Never count the filter or a Treasure as a direct
+// source. Allow one late double-pip target to be short by one only with
+// spare early Treasure makers, and leave that shortfall visible.
+function scryLandSlot(colors, basics, sources, targets, demanding, treasureMakers) {
+  if (colors.length > 2 || colors.some(c => sources[c] < targets[c])) return null;
+  const candidates = colors.filter(c => basics[c] && sources[c] > 8)
+    .sort((a, b) => sources[b] - targets[b] - (sources[a] - targets[a]) || sources[b] - sources[a]);
+  for (const color of candidates) {
+    if (colors.length > 1 && demanding.has(color)) continue;
+    if (sources[color] > targets[color]) return color;
+    if (treasureMakers >= 2) return color;
+  }
+  return null;
 }
 
 function allocateLands(selected, draftedLands, archetype, landCount) {
@@ -467,14 +504,26 @@ function allocateLands(selected, draftedLands, archetype, landCount) {
     basics[color] += 1;
   }
 
+  const sources = Object.fromEntries(archetype.colors.map((color) => [color, basics[color] + nonbasicSources[color]]));
+  const utility = !archetype.splashColors.length && draftedLands.find(scryFilterLand);
+  const treasureMakers = selected.filter(card => card.roles?.treasure && card.manaValue <= 3).length;
+  const replace = utility && scryLandSlot(archetype.colors, basics, sources, targets, demand.demanding, treasureMakers);
+  if (replace) {
+    basics[replace]--;
+    sources[replace]--;
+    nonbasics.push(utility);
+  }
   const lands = [
     ...archetype.colors.filter((color) => basics[color] > 0).map((color) => ({ name: COLOR_NAMES[color], quantity: basics[color], colors: [color], basic: true })),
     ...groupedCards(nonbasics.map(land => ({
       ...land, colors: effectiveColors(land), basic: false,
-      ...(land === recovery ? { reasons: [targetsInDeck + ' Adventure cards to recover', 'Enters tapped · one color chosen on entry'] } : {})
+      ...(land === recovery ? { reasons: [targetsInDeck + ' Adventure cards to recover', 'Enters tapped · one color chosen on entry'] } : {}),
+      ...(land === utility ? { utility: 'Scry 1 · colorless', reasons: [
+        'Enters untapped · scry 1', 'Produces colorless · pay one mana to filter',
+        ...(sources[replace] < targets[replace] ? [treasureMakers + ' early Treasure makers can help with later costs'] : [])
+      ] } : {})
     })))
   ];
-  const sources = Object.fromEntries(archetype.colors.map((color) => [color, basics[color] + nonbasicSources[color]]));
   const warnings = archetype.colors
     .filter((color) => sources[color] < targets[color])
     .map((color) => `${sources[color]} ${color} sources · target ${targets[color]}`);
@@ -487,7 +536,7 @@ function buildCurve(selected) {
   return curve;
 }
 
-function buildOne({ pool, seventeenLands, untapped, archetype, archetypeCorpus, format, setCode }) {
+function assembleBuild({ pool, seventeenLands, untapped, archetype, archetypeCorpus, format, setCode }) {
   const context = archetypeCorpus && setCode && format ? buildArchetypeContext({
     pool, corpus: archetypeCorpus, setCode, format, requiredColors: archetype.baseColors || archetype.colors
   }) : null;
@@ -556,6 +605,35 @@ function buildOne({ pool, seventeenLands, untapped, archetype, archetypeCorpus, 
     },
     score: complete && coverage >= 0.9 ? rounded(annotated.reduce((total, card) => total + card.deckValue + card.construction.synergy + card.construction.adjustment, 0) / Math.max(1, selected.length)) : null
   };
+}
+
+function buildOne(options) {
+  const build = assembleBuild(options);
+  if (!build.available || build.colors.length !== 2) return build;
+  const locked = options.preferredLane?.status === 'locked'
+    && build.colors.every(color => options.preferredLane.colors?.includes(color));
+  // Rebuild in one color if the pair selected no spells requiring the
+  // other color. For a single off-color spell, compare complete rated
+  // decks before committing several land slots to that spell.
+  for (const color of build.colors) {
+    if (!build.mainDeck.some(card => manaProfile(card).fixedPips[color])) continue;
+    const offColor = build.mainDeck.reduce((n, card) => n + (canPlay(card, [color]) ? 0 : card.quantity), 0);
+    if (offColor > 1 || (offColor && (locked || build.score === null))) continue;
+    const name = 'Mono-' + COLOR_WORDS[color];
+    const mono = assembleBuild({ ...options, archetype: {
+      id: name.toLowerCase(), name, colors: [color], baseColors: [color], splashColors: [],
+      label: color + ' · SINGLE COLOR', description: 'All selected spells can be cast with ' + COLOR_WORDS[color].toLowerCase() + ' mana.'
+    } });
+    if (!mono.available) continue;
+    if (!offColor) return mono;
+    if (mono.score === null || mono.score < build.score) continue;
+    // A marginal increase in average score cannot replace a missing
+    // finisher when every other creature is at the low end of the curve.
+    const curve = curveProfile(mono.mainDeck);
+    if (curve.early >= 6 && !curve.finishers && curveProfile(build.mainDeck).finishers) continue;
+    return mono;
+  }
+  return build;
 }
 
 function orderedColors(colors) {
@@ -643,7 +721,7 @@ function inferDeckArchetypes(pool, preferredLane = null) {
     });
   if (!pairs.length) return [];
   const base = pairs[0];
-  const splash = splashArchetype(pool, base);
+  const splash = preferredLane?.mode === 'lock-no-splash' ? null : splashArchetype(pool, base);
   const archetypes = [pairArchetype(base, preferredLane, 0)];
   if (splash) archetypes.push(splash);
   for (const pair of pairs.slice(1)) {
@@ -668,10 +746,10 @@ function buildSealedDecks(options) {
     || b.depth - a.depth || a.pair.id.localeCompare(b.pair.id));
   const best = pairs[0];
   if (!best) return [];
-  const builds = pairs.slice(0, 3).map(({ build }, index) => ({
+  const builds = pairs.map(({ build }, index) => ({
     ...build,
     label: `${build.colors.join('/')} · ${index ? 'ALTERNATIVE' : 'SEALED BUILD'}`,
-    description: `One of ten two-color builds compared from your Sealed pool. ${build.score === null
+    description: build.colors.length === 1 ? build.description : `One of ten two-color builds compared from your Sealed pool. ${build.score === null
       ? 'Limited ratings evidence; complete builds are ordered by pool depth and mana requirements.'
       : 'The displayed score combines imported ratings and visible construction adjustments.'}`
   }));
@@ -690,7 +768,7 @@ function buildSealedDecks(options) {
       .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
     if (splashes.length) builds.splice(1, 0, splashes[0]);
   }
-  return builds.slice(0, 3);
+  return builds;
 }
 
 function buildPickTwoDecks(options) {
@@ -712,7 +790,7 @@ function buildPickTwoDecks(options) {
     }
   }
   const builds = candidates.map(archetype => buildOne({ ...options, archetype }));
-  const matchesLock = build => locked && build.baseColors.join() === bases[0].colors.join();
+  const matchesLock = build => locked && build.baseColors.every(color => bases[0].colors.includes(color));
   const shortage = build => Object.entries(build.mana.targets).reduce((total, [color, target]) =>
     total + Math.max(0, target - build.mana.sources[color]), 0);
   // A construction score describes the spells. Prefer a complete plan
@@ -723,7 +801,7 @@ function buildPickTwoDecks(options) {
     || shortage(a) - shortage(b)
     || (b.score ?? 0) - (a.score ?? 0));
   return builds.filter(build => !build.splashColors.length || (build.score !== null
-    && build.mainDeck.some(card => card.splashBurden > 0))).slice(0, 3).map((build, index) => {
+    && build.mainDeck.some(card => card.splashBurden > 0))).map((build, index) => {
     const short = Object.entries(build.mana.targets).filter(([color, target]) => build.mana.sources[color] < target)
       .map(([color, target]) => color + ' ' + build.mana.sources[color] + '/' + target);
     const manaNote = short.length ? 'Short on sources · ' + short.join(' · ') : 'Mana targets met';
@@ -734,15 +812,34 @@ function buildPickTwoDecks(options) {
   });
 }
 
+function distinctBuilds(builds) {
+  const seen = new Set();
+  return builds.filter(build => {
+    if (!build.available) return true;
+    if (build.splashColors.length && !build.mainDeck.some(card => card.splashBurden > 0)) return false;
+    // Compare physical lists including basics, independent of tab label,
+    // sort order, and printings. Several pairs can converge on one 40.
+    const counts = new Map();
+    for (const card of [...build.mainDeck, ...build.lands]) {
+      const key = normalizeCardName(card.name);
+      counts.set(key, (counts.get(key) || 0) + card.quantity);
+    }
+    const signature = JSON.stringify([...counts].sort(([a], [b]) => a.localeCompare(b)));
+    if (seen.has(signature)) return false;
+    seen.add(signature);
+    return true;
+  }).slice(0, 3);
+}
+
 function buildLimitedDecks({ pool = [], seventeenLands = [], untapped = [], preferredLane = null, format = null, setCode = null, archetypeCorpus = null }) {
   const options = { pool, seventeenLands, untapped, preferredLane, format, setCode, archetypeCorpus };
   if (pool.filter((card) => !isBasicLand(card)).length < 23) return [];
   if (/sealed/i.test(String(format || ''))) {
     if (pool.some((card) => /^Arena card \d+$/.test(card.name) || !card.typeLine)) return [];
-    return buildSealedDecks(options);
+    return distinctBuilds(buildSealedDecks(options));
   }
-  if (normalizeFormat(format) === 'pick-two') return buildPickTwoDecks(options);
-  return inferDeckArchetypes(pool, preferredLane).map((archetype) => buildOne({ ...options, archetype }));
+  if (normalizeFormat(format) === 'pick-two') return distinctBuilds(buildPickTwoDecks(options));
+  return distinctBuilds(inferDeckArchetypes(pool, preferredLane).map((archetype) => buildOne({ ...options, archetype })));
 }
 
 module.exports = {
