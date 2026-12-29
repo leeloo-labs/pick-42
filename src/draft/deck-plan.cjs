@@ -1,5 +1,7 @@
 'use strict';
 
+const { dragonRoles } = require('./dragonstorm.cjs');
+
 // Arena's front face often omits the Adventure. Reuse the bundled face data
 // only within its set. The back half may require a different color.
 const adventures = new Map(require('./synergies/woe-cards.json')
@@ -55,6 +57,7 @@ function planRoles(card, setCode, payable) {
   const attackReady = creature && !/\bdefender\b|enters[^.]*stun counter|can['’]t attack/i.test(text);
   return {
     ...supportRoles(card, setCode, payable),
+    ...dragonRoles(card, setCode, payable),
     spell,
     noncreature: !creature && !/\bLand\b/i.test(card.typeLine),
     noncreaturePayoff: /whenever you cast a noncreature spell|reveal a noncreature,? nonland card/i.test(text),
@@ -73,7 +76,7 @@ function planRoles(card, setCode, payable) {
 // One entry per physical card. An Adventure contributes an optional cast,
 // never an extra spell slot, and a payoff cannot provide its own support.
 function planCounts(cards) {
-  const counts = { noncreature: 0, noncreaturePayoff: 0, spell: 0, adventure: 0, playableAdventure: 0, spellPayoff: 0, bigSpellPayoff: 0, bigSpell: 0, earlyAttacker: 0,
+  const counts = { dragonSource: 0, omen: 0, forecaster: 0, tutorTarget: 0, globe: 0, noncreature: 0, noncreaturePayoff: 0, spell: 0, adventure: 0, playableAdventure: 0, spellPayoff: 0, bigSpellPayoff: 0, bigSpell: 0, earlyAttacker: 0,
     artifactBody: 0, artifactPayoff: 0, fourPlus: 0,
     outlet: 0, temporaryTheft: 0, celebration: 0, multiplePermanents: 0,
     cheapAttacker: 0, creatureToken: 0, ratMaker: 0, teamAttack: 0, teamTrick: 0, pressurePayoff: 0 };
@@ -129,6 +132,10 @@ function celebrationFit(roles, counts) {
 }
 
 function describePlan(counts) {
+  if (counts.dragonSource >= 4 && (counts.globe || counts.omen)) {
+    return ['Dragons · ' + counts.dragonSource + ' sources', counts.omen && counts.omen + ' castable Omen faces',
+      counts.forecaster && counts.tutorTarget && counts.tutorTarget + ' Forecaster targets'].filter(Boolean).join(' · ');
+  }
   if (counts.artifactBody >= 6 && counts.artifactPayoff >= 2) {
     return 'Artifact creatures · ' + counts.artifactBody + ' sources · ' + counts.artifactPayoff + ' team bonuses';
   }

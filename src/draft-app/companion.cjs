@@ -1026,8 +1026,8 @@ function createDraftCompanion({
         lanePreference = {
           mode,
           draftId: draftScopeId(),
-          colors: automatic.colors,
-          label: automatic.label
+          colors: automatic.baseColors || automatic.colors,
+          label: automatic.baseLabel || automatic.label
         };
       } else {
         return viewModel();

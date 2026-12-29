@@ -153,6 +153,7 @@ function resetDeckSidebar() {
   const note = byId('mana-note');
   note.className = 'mana-note';
   note.textContent = '';
+  setText('deck-curve-title', 'Where the deck lives');
   byId('deck-curve').replaceChildren();
   byId('deck-cuts').replaceChildren();
 }
@@ -325,8 +326,13 @@ function renderDeckBuilder() {
   const warnings = build.mana.warnings || [];
   const note = byId('mana-note');
   note.className = `mana-note ${warnings.length ? 'warning' : ''}`;
-  note.textContent = warnings.length ? `Mana warning: ${warnings.join(' · ')}.` : 'The proposed basics meet every modeled color-source target.';
+  const sources = Object.entries(build.mana.sources || {}).map(([color, n]) => n + ' ' + color);
+  note.textContent = warnings.length ? warnings.join(' · ')
+    : build.clan ? 'Land sources · ' + sources.join(' · ') + '. All targets met.'
+    : 'The proposed basics meet every modeled color-source target.';
 
+  const discounts = build.mainDeck.some(c => c.castingValue < c.manaValue);
+  setText('deck-curve-title', discounts ? 'With hybrid discounts' : 'Where the deck lives');
   const curve = byId('deck-curve');
   curve.replaceChildren();
   const curveMax = Math.max(1, ...Object.values(build.curve));

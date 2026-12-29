@@ -47,7 +47,7 @@ function hasConditionalCostReduction(card) {
 // Match each colored pip to a distinct source. Reassign flexible sources
 // when a later pip has fewer options. Deck estimates have only color totals,
 // while a recorded board identifies each individual dual land.
-function missingPips(card, sources, lands, treasures = 0) {
+function matchPayment(card, sources, lands, treasures = 0) {
   const profile = manaProfile(card);
   const costs = profile.fixedColors.flatMap(color => Array(profile.fixedPips[color]).fill([color]))
     .concat(profile.hybridGroups);
@@ -75,7 +75,15 @@ function missingPips(card, sources, lands, treasures = 0) {
     }
     return false;
   }
-  return [...new Set(costs.filter(pip => !assign(pip, new Set())).flat())];
+  const missing = [...new Set(costs.filter(pip => !assign(pip, new Set())).flat())];
+  // Spend a distinct source for each optional discount. A single dual
+  // cannot pay both halves. Unmatched symbols still accept two generic.
+  const discounts = profile.genericPips.filter(color => assign([color], new Set())).length;
+  return { missing, cost: manaValue(card.manaCost) - discounts };
+}
+
+function missingPips(card, sources, lands, treasures) {
+  return matchPayment(card, sources, lands, treasures).missing;
 }
 
 function castableByManaBase(card, sources = {}) {
@@ -92,11 +100,10 @@ function sourceCounts(lands) {
 
 function castingProblem(card, lands, sources, treasures = 0) {
   if (!card || isLand(card)) return null;
-  const value = manaValue(card.manaCost);
+  const { cost: value, missing: missingColors } = matchPayment(card, sources, lands, treasures);
   if (lands.length + treasures < value && hasConditionalCostReduction(card)) return null;
   if (lands.length + treasures < value) return { kind: 'curve', missingColors: [], manaValue: value };
 
-  const missingColors = missingPips(card, sources, lands, treasures);
   return missingColors.length
     ? { kind: 'color', missingColors, manaValue: value }
     : null;

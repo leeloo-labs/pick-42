@@ -55,9 +55,11 @@ function renderLane() {
       ? 'No splash · off-color cards are gated'
       : lane.mode === 'lock-splash'
         ? 'Locked · premium light splashes remain eligible'
-        : lane.status === 'committed'
-          ? 'Lane established · contextual ranking now works within it'
-          : 'Likely lane · lock it manually when you are ready';
+        : lane.baseLabel
+          ? `Three-color clan · ${lane.evidence.fixing} fixing cards · ${lane.baseLabel} base`
+          : lane.status === 'committed'
+            ? 'Lane established · contextual ranking now works within it'
+            : 'Likely lane · lock it manually when you are ready';
   card.className = `lane-card status-${lane.status || 'open'} mode-${lane.mode || 'auto'} ${laneMenuOpen ? 'menu-open' : ''}`;
   setText('lane-status', statusLabel);
   setText('lane-label', stayingOpen ? 'Signals unlocked' : lane.label);
@@ -70,8 +72,8 @@ function renderLane() {
       evidence.corpusMatch && Math.round(evidence.trophyWeight * 100) + '% trophy weight'].filter(Boolean).join(' · ')
     : 'Lane confidence from the pool and stage of the draft';
   setIcon(byId('lane-glyph'), lane.status === 'locked' ? 'lock-keyhole' : lane.status === 'committed' ? 'scan-search' : 'unlock');
-  setText('lane-lock-name', `Lock in ${lane.label} — no splash`);
-  setText('lane-splash-name', `Lock in ${lane.label} — light splash`);
+  setText('lane-lock-name', `Lock in ${lane.baseLabel || lane.label} — no splash`);
+  setText('lane-splash-name', `Lock in ${lane.baseLabel || lane.label} — light splash`);
   byId('lane-menu').hidden = !laneMenuOpen;
   byId('lane-summary').setAttribute('aria-expanded', String(laneMenuOpen));
   byId('lane-resume-auto').hidden = !lane.manual;
