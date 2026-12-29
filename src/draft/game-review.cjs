@@ -11,7 +11,7 @@ const { isManaFilter } = require('../core/review-utility.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 18;
+const CAPTURE_VERSION = 19;
 const { opposingImpact, exchanges, landOptions, nextAttack } = require('./review-board.cjs');
 const { omenFor } = require('./dragonstorm.cjs');
 
@@ -482,8 +482,26 @@ function colorShortage(review) {
   for (const [color, name] of Object.entries(names)) {
     const group = held.filter(c => c.missingColors[0] === color);
     const count = new Set(group.map(c => c.name)).size;
-    if (count < 2) continue;
     const turns = new Set(group.flatMap(c => c.turnNumbers || [])).size;
+    if (count === 1 && turns >= 2) {
+      // A single spell can be stranded despite normal land development.
+      // Require distinct observed turns without a source of its fixed color.
+      const spell = group[0];
+      const affected = [...new Set(spell.turnNumbers)].filter(n => {
+        const t = review.manaTimeline?.find(row => row.turn === n);
+        return t?.lands >= spell.manaValue && t.sources?.[color] === 0 &&
+          (!review.playerMana?.you?.timeline?.[n - 1]?.rocks?.length || spell.lateFix?.turn === n);
+      });
+      if (affected.length < 2 || !manaProfile(spell.manaCost).fixedColors.includes(color)) continue;
+      const fix = spell.lateFix;
+      const late = fix && affected.includes(fix.turn) && fix.available < spell.manaValue;
+      const when = affected.length === 2 ? 'your turns ' + affected.join(' and ') : affected.length + ' of your turns';
+      const detail = 'On ' + when + ', you had enough lands for ' + spell.name + ' but lacked ' + name + '.' +
+        (late ? ' On your turn ' + fix.turn + ', ' + fix.name + ' gave you ' + name + ' with ' +
+          fix.available + ' untapped sources for a ' + spell.manaValue + '-mana spell.' : '');
+      return { color, name, count, turns: affected.length, spell: spell.name, detail, lateFix: late ? fix : null };
+    }
+    if (count < 2) continue;
     const detail = `Missing ${name} mana affected ${count} different spells` +
       (turns ? ` across ${turns} of your turns.` : '.');
     return { color, name, count, turns, detail };
@@ -1106,7 +1124,7 @@ function gameShapeAnalysis(review, dominance = dominanceAnalysis(review), defens
       headline: 'Limited evidence', detail: 'Only the result counts toward the event record.' };
   }
   const shortage = review?.status === 'complete' && colorShortage(review);
-  if (shortage && shortage.count >= 3 && shortage.turns >= 3) {
+  if (shortage && (shortage.lateFix || (shortage.count >= 3 && shortage.turns >= 3))) {
     return { available: true, tier: 'color-shortage', label: 'COLOR SHORTAGE',
       headline: 'Short on ' + shortage.name + ' mana', detail: shortage.detail };
   }
@@ -1343,7 +1361,7 @@ function verdictAnalysis(review, { variance, drawQuality, contributions, gameSha
 
   if (!won && yourVariance.colorShortage) {
     return { tone: 'caution', label: 'COLOR SHORTAGE', title: variance.headline, summary: variance.summary,
-      action: 'The missing color limits what this game says about those cards.' };
+      action: yourVariance.colorShortage.spell ? '' : 'The missing color limits what this game says about those cards.' };
   }
   if (!won && gameShape?.tier === 'one-sided') {
     return {
@@ -1592,7 +1610,8 @@ function reviewSeriesAnalysis(review, relatedReviews, seventeenLands) {
     exceptionalWins: entries.filter((entry) => entry.review.won && ['near-ceiling', 'exceptional'].includes(entry.drawQuality.tier)).length,
     opponentVarianceWins: entries.filter((entry) => entry.review.won && entry.variance.opponent.level === 'HIGH').length,
     tacticalLosses: entries.filter((entry) => !entry.review.won && entry.turningPoint.detected).length,
-    strongDrawLosses: entries.filter((entry) => !entry.review.won && !entry.turningPoint.detected && ['near-ceiling', 'exceptional', 'strong'].includes(entry.drawQuality.tier)).length,
+    strongDrawLosses: entries.filter((entry) => !entry.review.won && !entry.turningPoint.detected &&
+      !entry.variance.you.colorShortage && ['near-ceiling', 'exceptional', 'strong'].includes(entry.drawQuality.tier)).length,
     drawTiers: entries.reduce((counts, entry) => ({ ...counts, [entry.drawQuality.tier]: (counts[entry.drawQuality.tier] || 0) + 1 }), {}),
     repeatedLvp: repeatedLvp?.count >= 2 ? repeatedLvp : null,
     evidenceGames: eligible.length,
@@ -1770,6 +1789,13 @@ function eventGameNote(game) {
   const mana = variance?.you;
   if (timeout(game)) return 'Timeout · result only';
   if (game.earlyConcession) return 'Early concession · limited evidence';
+  const finish = game.postGame.highlights?.find(h => h.tappedCreatures);
+  if (finish) {
+    const shortage = mana?.colorShortage;
+    const lead = shortage?.spell ? 'You lacked ' + shortage.name + ' for ' + shortage.spell + '. ' : '';
+    return lead + 'Your opponent tapped ' + finish.tappedCreatures + ' of your creatures and dealt ' +
+      finish.incomingDamage + ' combat damage while you were at ' + finish.lifeBefore + ' life.';
+  }
   if (turningPoint?.kind === 'attack-risk') return turningPoint.title + ' ' + turningPoint.summary;
   if (turningPoint?.detected) return turningPoint.title;
   if (mana?.colorShortage) {
@@ -1801,6 +1827,8 @@ function eventGameNote(game) {
     if (Number.isFinite(mana.expectedLands)) return `${issue} · ${mana.observedLands} lands observed, ${mana.expectedLands} expected.`;
     return `${issue} · ${mana.finalLands} lands after ${mana.turns} turns.`;
   }
+  const threat = game.postGame.contributions?.opponent?.[0];
+  if (game.won === false && threat?.total > 0) return threat.name + ' dealt ' + threat.total + ' damage to you.';
   const leader = (game.cardsPlayed || []).filter(c => c.playerDamage > 0).sort((a, b) => b.playerDamage - a.playerDamage)[0];
   if (leader) return `${leader.name} dealt ${leader.playerDamage} damage to your opponent.`;
   if (gameShape?.available) return gameShape.label;
@@ -1825,7 +1853,8 @@ function repeatedCard(games, pick) {
 }
 
 function eventTakeaway(games) {
-  const shortage = games.find(g => g.postGame.variance?.you?.colorShortage);
+  const shortage = games.find(g => g.postGame.variance?.you?.colorShortage?.lateFix) ||
+    games.find(g => g.postGame.variance?.you?.colorShortage);
   if (shortage) {
     const mana = shortage.postGame.variance.you;
     const treasure = shortage.postGame.highlights?.find(h => h.treasure);
@@ -1875,6 +1904,12 @@ function eventWrapUpVerdict(group) {
   if (recovery) summary.push(`${recovery.name} recovered a land in ${recovery.count} games.`);
   else if (mvp) summary.push(`${mvp.name} was an MVP candidate in ${mvp.count} games.`);
   const losses = evidence.filter(g => g.won === false);
+  const threat = repeatedCard(losses, g => g.postGame.contributions?.opponent);
+  if (threat) {
+    const damage = losses.reduce((sum, g) => sum + (g.postGame.contributions?.opponent
+      ?.find(c => c.name === threat.name)?.total || 0), 0);
+    if (damage) summary.push(threat.name + ' dealt ' + damage + ' damage to you across ' + threat.count + ' losses.');
+  }
   const issues = losses.map(g => g.postGame.variance?.you).filter(m => ['HIGH', 'MODERATE'].includes(m?.level)).map(m => m.kind);
   if (issues.length && losses.length > 1) {
     const issue = new Set(issues).size > 1 ? 'Flood or mana shortage' : issues.includes('flooded') ? 'Flood' : 'Mana shortage';
@@ -1895,12 +1930,14 @@ function eventWrapUpVerdict(group) {
   if (timeouts) summary.push(`${timeouts} timeout${timeouts === 1 ? '' : 's'} counted toward the record only.`);
   const manual = (group.manualWins || 0) + (group.manualLosses || 0);
   if (manual) summary.push(`${manual} game${manual === 1 ? ' was' : 's were'} recorded manually and carried no game evidence.`);
-  const names = new Set(games.map(g => g.deck?.name).filter(Boolean));
+  // The same registered list can acquire a new archetype label between
+  // captures. Unversioned games supply no evidence for additional builds.
+  const versions = new Set(games.map(reviewVersionKey).filter(Boolean));
   return {
     scope: 'event',
     tone: group.trophy ? 'celebration' : 'wrap',
     label: group.trophy ? 'TROPHY' : 'DRAFT COMPLETE',
-    title: names.size > 1 ? `${group.record} across ${names.size} builds` : `${group.name} · ${group.record}`,
+    title: versions.size > 1 ? `${group.record} across ${versions.size} builds` : `${group.name} · ${group.record}`,
     evidence: `${games.length + manual} GAMES · ${group.record} · ${group.trophy ? 'TROPHY' : 'EVENT COMPLETE'}`,
     summary: summary.join(' '),
     recap: games.map(g => ({
@@ -1940,8 +1977,19 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
     games.set(review.id, review);
     [event] = reviewEventGroups([...games.values()]);
   }
+  // A newer automatic label can clarify earlier games of the exact
+  // same version. Preserve explicit selections and the captured deck.
+  const version = reviewVersionKey(review);
+  const label = version && !review.deck.explicitSelection && review.status === 'complete'
+    ? event?.games?.findLast(g => !g.deck?.explicitSelection && g.deck?.name && reviewVersionKey(g) === version)?.deck.name
+    : null;
   const variance = varianceAnalysis(review);
   const drawQuality = drawQualityAnalysis(review, seventeenLands);
+  const shortage = variance.you.colorShortage;
+  if (shortage?.spell && drawQuality.cards.some(c => c.name === shortage.spell && c.category === 'TOP-4 · DRAWN')) {
+    drawQuality.summary += ' ' + shortage.spell + ' counts as drawn. You lacked ' + shortage.name +
+      ' for it on ' + shortage.turns + ' turns.';
+  }
   const contributions = contributionAnalysis(review, variance);
   const dominance = dominanceAnalysis(review);
   const defense = defenseAnalysis(review);
@@ -1981,6 +2029,7 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
   return {
     ...review,
     postGame: {
+      deckName: label || review.deck?.name,
       variance,
       drawQuality,
       contributions,
@@ -2510,6 +2559,7 @@ class GameReviewTracker extends EventEmitter {
     // A spent Treasure may disappear by end of turn. Only excuse cards
     // that actually shared a snapshot with the required mana.
     const accessible = previous?.accessible || new Set();
+    const lateFixes = previous?.lateFixes || new Map();
     const rocks = (state.battlefield || []).filter(c => controlled(c) && rockColors(c).length);
     if (treasures || rocks.length || lands.some(isManaFilter)) {
       const available = [...lands, ...rocks].filter(c => !c.tapped);
@@ -2517,12 +2567,26 @@ class GameReviewTracker extends EventEmitter {
         const omen = omenFor(card, record.setCode);
         if (!castingProblem(card, available, {}, treasures) || (omen && !castingProblem(omen, available, {}, treasures))) {
           accessible.add(cardKey(card));
+        } else if (rocks.length && previous && !treasures) {
+          // A just-deployed rock can cover a color without leaving enough
+          // mana for the spell. Keep the largest simultaneous source count.
+          const key = cardKey(card);
+          const prior = previous.hand.some(c => cardKey(c) === key) && castingProblem(card, previous.lands);
+          const color = prior?.kind === 'color' && prior.missingColors.length === 1 && prior.missingColors[0];
+          const rock = color && rocks.find(r => rockColors(r).includes(color) && !r.tapped && !previous.rockIds.has(r.instanceId));
+          if (rock && available.length < prior.manaValue && !lateFixes.has(key)) {
+            lateFixes.set(key, { name: rock.name, available: available.length });
+          }
+          const fix = lateFixes.get(key);
+          if (fix) fix.available = Math.max(fix.available, available.length);
         }
       }
     }
     const observation = {
       turn,
       accessible,
+      lateFixes,
+      rockIds: new Set(rocks.map(r => r.instanceId)),
       hand: clone(state.hand || []),
       lands: clone(lands),
       landCount: lands.length,
@@ -2569,6 +2633,8 @@ class GameReviewTracker extends EventEmitter {
           turns: 0,
           turnNumbers: []
         };
+        const fix = observation.lateFixes.get(cardKey(card));
+        if (fix && problem.kind === 'color') current.lateFix = { ...fix, turn: index + 1 };
         current.turns += 1;
         current.turnNumbers.push(index + 1);
         strandedByName.set(key, current);

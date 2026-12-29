@@ -7,6 +7,8 @@ const saga = c => /\bSaga\b/.test(c?.typeLine);
 // is useful again only when that object visibly comes back onto the stack.
 class OpponentEvidence {
   constructor() {
+    this.renewals = new Map();
+    this.taps = new Map();
     this.returned = new Map();
     this.exiles = new Map();
     this.drains = new Map();
@@ -19,6 +21,11 @@ class OpponentEvidence {
     const turn = state.turn.number;
     const enemy = 3 - seat;
     const annotations = update.annotations || [];
+    if (this.turn !== turn || update.update === 'GameStateUpdate_Undo' || update.type === 'GameStateType_Full') {
+      this.renewals.clear();
+      this.taps.clear();
+      this.turn = turn;
+    }
     if (update.update === 'GameStateUpdate_Undo' || update.type === 'GameStateType_Full') {
       this.drains.clear();
       this.pendingDamage.clear();
@@ -28,6 +35,49 @@ class OpponentEvidence {
     const opposing = id => state.stack.find(c => c.instanceId === id && c.controllerSeatId === enemy &&
       c.objectType === 'GameObjectType_Card');
     const resolved = id => annotations.some(a => has(a, 'ResolutionComplete') && a.affectorId === id);
+    // Renew exiles the card as a cost. Keep the public graveyard identity
+    // tied to the exact ability until it resolves, even after the ID changes.
+    if (state.turn.activeSeatId === enemy) {
+      for (const a of annotations) {
+        const from = Number(a.affectorId);
+        if (a.affectedIds?.length !== 1) continue;
+        const id = Number(a.affectedIds[0]);
+        if (has(a, 'ZoneTransfer') && category(a) === 'Exile' &&
+            zone(number(a, 'zone_src')) === 'ZoneType_Graveyard' && zone(number(a, 'zone_dest')) === 'ZoneType_Exile' &&
+            parent(from) && priorIds.get(id) === parent(from)) {
+          const source = state.visibleOpponentCards?.find(c => c.instanceId === parent(from) &&
+            c.ownerSeatId === enemy && zone(c.zoneId) === 'ZoneType_Graveyard');
+          if (source && /\bRenew\b[^\n]*exile this card from your graveyard[^\n]*tap target creature/i.test(source.rulesText)) {
+            this.renewals.set(from, { instanceId: source.instanceId, name: source.name });
+          }
+        }
+        if (!has(a, 'TappedUntappedPermanent')) continue;
+        this.taps.delete(id);
+        const victim = field(id);
+        if (state.turn.phase !== 'First main' || victim?.controllerSeatId !== seat || victim.tapped !== false ||
+            !/\bCreature\b/.test(victim.typeLine) || number(a, 'tapped') !== 1 ||
+            !resolved(from) || !resolvedTargets(from).includes(id)) continue;
+        const renewed = this.renewals.get(from);
+        const ability = state.stack.some(s => s.instanceId === from && s.controllerSeatId === enemy &&
+          s.objectType === 'GameObjectType_Ability');
+        const source = renewed && ability ? renewed : opposing(from);
+        if (source) this.taps.set(id, { source, renew: !!renewed, activationId: from, tapState: update.gameStateId });
+      }
+      // Recheck the same battlefield objects when combat damage actually
+      // connects. Untaps, replacements and later combats cannot inherit taps.
+      if (state.turn.phase === 'Combat' && annotations.some(a => has(a, 'DamageDealt') &&
+          a.affectedIds?.includes(seat) && number(a, 'type') === 1 && number(a, 'damage') > 0)) {
+        for (const [id, tap] of this.taps) {
+          const victim = field(id);
+          if (victim?.tapped && victim.controllerSeatId === seat && /\bCreature\b/.test(victim.typeLine)) {
+            const { source, ...details } = tap;
+            record('attackTap', source, victim, details);
+          }
+        }
+        this.taps.clear();
+      }
+      if (state.turn.phase === 'Second main' || state.turn.step === 'End combat') this.taps.clear();
+    }
     // Draw counts come from public zone transitions. Never inspect the
     // new object in hand. A named opponent spell must still be on the stack.
     const draws = new Map();

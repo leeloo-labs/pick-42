@@ -2,7 +2,7 @@
 
 const { exchanges } = require('./review-board.cjs');
 
-const { largestHit, combatBlocks, lateRecovery, opponentPlays } = require('./review-sequences.cjs');
+const { tappedFinish, largestHit, combatBlocks, lateRecovery, opponentPlays } = require('./review-sequences.cjs');
 
 const total = hits => hits.reduce((sum, hit) => sum + hit.amount, 0);
 const dealtBy = (event, seat) => Number(event.sourceCard?.controllerSeatId || event.sourceCard?.ownerSeatId) === seat;
@@ -709,8 +709,12 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
       ' that dealt ' + total(hits) + ' damage to your opponent.');
   }
   pressurePlays(review, seat, add, moments);
+  const finishAttack = tappedFinish(review, seat);
+  if (finishAttack) Object.assign(add(finishAttack.turn, finishAttack.text), {
+    incomingDamage: finishAttack.damage, tappedCreatures: finishAttack.tapped, lifeBefore: finishAttack.life
+  });
   const biggest = largestHit(review, seat);
-  if (biggest && biggest.turn !== defense?.turn) add(biggest.turn, biggest.text).incomingDamage = biggest.amount;
+  if (biggest && biggest.turn !== defense?.turn && biggest.turn !== finishAttack?.turn) add(biggest.turn, biggest.text).incomingDamage = biggest.amount;
   const recovery = lateRecovery(review, seat);
   if (recovery) add(recovery.turn, recovery.text).recovery = true;
   const ending = combatConcession(review);

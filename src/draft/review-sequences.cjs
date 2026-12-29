@@ -7,6 +7,32 @@ const to = (hit, id) => hit.amount > 0 && hit.affectedIds?.includes(id);
 const combat = hit => hit.combatDamage !== false && [first, regular].includes(hit.step);
 const sum = hits => hits.reduce((n, hit) => n + hit.amount, 0);
 
+// Confirm one lethal combat against the life totals on either side of
+// the turn. A double striker contributes both hits but is one attacker.
+function tappedFinish(review, seat) {
+  const turn = review.turns;
+  const [before, end] = (review.gameTrajectory || []).slice(-2);
+  if (!seat || review.won !== false || review.status !== 'complete' || before?.gameTurn !== turn - 1 ||
+      end?.gameTurn !== turn || end.activeSeatId !== 3 - seat || !(before.you?.life > 0 && end.you?.life <= 0)) return null;
+  const hits = (review.damageEvents || []).filter(e => e.turn === turn && e.kind === 'damage' && to(e, seat));
+  const hit = hits[0];
+  if (hit?.combatWindow == null || !hits.every(e => e.combatDamage === true && combat(e) &&
+      e.combatWindow === hit.combatWindow && e.sourceCard?.instanceId && from(e, 3 - seat)) ||
+      sum(hits) !== before.you.life - end.you.life) return null;
+  const taps = (review.links || []).filter(l => l.kind === 'attackTap' && l.turn === turn &&
+    l.stateId === hit.stateId && l.tapState < hit.stateId);
+  if (new Set(taps.map(l => l.target.instanceId)).size < 2) return null;
+  const attackers = new Set(hits.map(e => e.sourceCard.instanceId)).size;
+  const actions = taps.map(l => l.source.name + (l.renew ? '’s Renew ability' : '') + ' tapped ' + l.target.name + '.');
+  const damage = sum(hits);
+  const split = hits.filter(e => e.step === first);
+  const detail = split.length && split.length < hits.length
+    ? ' (' + sum(split) + ' first strike + ' + (damage - sum(split)) + ' regular)' : '';
+  const text = actions.join(' ') + ' You were at ' + before.you.life + ' life. ' +
+    attackers + (attackers === 1 ? ' attacker dealt ' : ' attackers dealt ') + damage + ' damage' + detail + '.';
+  return { turn, text, damage, attackers, tapped: taps.length, life: before.you.life };
+}
+
 // Join only the two player hits from one attacker in one combat. Keep
 // creature damage, repeated abilities and other copies independent.
 function largestHit(review, seat) {
@@ -147,4 +173,4 @@ function opponentPlays(links, add) {
   }
 }
 
-module.exports = { largestHit, combatBlocks, lateRecovery, opponentPlays };
+module.exports = { tappedFinish, largestHit, combatBlocks, lateRecovery, opponentPlays };

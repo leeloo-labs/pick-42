@@ -249,7 +249,7 @@ function renderReview() {
   }
 
   const result = recording ? 'IN PROGRESS' : (review.won === true ? 'WIN' : (review.won === false ? 'LOSS' : 'COMPLETE'));
-  setText('review-title', recording ? `Recording game ${review.gameNumber}` : `${result} · ${review.deck?.name || 'Limited deck'}`);
+  setText('review-title', recording ? `Recording game ${review.gameNumber}` : `${result} · ${review.postGame?.deckName || review.deck?.name || 'Limited deck'}`);
   const playedAt = review.completedAt
     ? new Date(review.completedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     : null;
@@ -327,8 +327,9 @@ function renderReview() {
   setText('review-variance-title', variance.headline || 'Collecting mana evidence');
   setText('review-variance-summary', variance.summary || 'Waiting for both players to complete turns.');
   const variancePill = byId('review-variance-level');
-  variancePill.className = `review-variance-level ${varianceLevel}`;
-  variancePill.textContent = String(variance.level || 'LOW').toUpperCase();
+  const colorIssue = variance.you?.colorShortage && varianceLevel === 'low';
+  variancePill.className = 'review-variance-level ' + (colorIssue ? 'moderate' : varianceLevel);
+  variancePill.textContent = colorIssue ? 'COLOR SHORTAGE' : String(variance.level || 'LOW').toUpperCase();
   setText('review-you-variance', varianceLabel(variance.you));
   setText('review-you-variance-detail', variance.you?.detail || 'No reliable mana record yet.');
   setText('review-opponent-variance', variance.opponent?.development ? 'SLOW START' : varianceLabel(variance.opponent));

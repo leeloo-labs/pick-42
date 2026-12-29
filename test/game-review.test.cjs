@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 18);
+  assert.equal(review.captureVersion, 19);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -2314,7 +2314,7 @@ test('opposing MVP follows actual player damage and public triggers across a ret
   links.push({ ...links[0], source: { instanceId: 52 } });
   damageEvents.push(damageEvents[0], { ...damageEvents[1], amount: 7, annotationKey: 'other', affectedIds: [44] });
   const review = { status: 'complete', damageEvents, links };
-  assert.deepEqual(opposingImpact(review, 1), [{ name: 'Jeskai Shrinekeeper', label: '14 TO YOU',
+  assert.deepEqual(opposingImpact(review, 1), [{ name: 'Jeskai Shrinekeeper', total: 14, label: '14 TO YOU',
     detail: '4 + 5 + 5 damage across 3 attacks · 3 cards drawn · 3 life gained' }]);
   assert.deepEqual(opposingImpact(review, 2), []);
 });
@@ -2396,4 +2396,79 @@ test('opponent draw and life credit requires a public creature trigger, without 
   assert.match(result().detail, /1 card drawn · 1 life gained/);
   assert.doesNotMatch(result(s => s[2].annotations.shift()).detail, /drawn|gained/);
   assert.doesNotMatch(result(s => { s[2].annotations[3].affectorId = 88; }).detail, /drawn/);
+});
+
+test('Renew and a targeted spell tap two creatures before a lethal attack across both damage steps', () => {
+  const { annotate } = require('../fixtures/review-support.cjs');
+  const run = edit => supportReplay(edit, require('../fixtures/review-attack-taps.cjs'));
+  const game = run();
+  const finish = g => g.postGame.highlights.find(h => h.tappedCreatures);
+  assert.equal(game.links.filter(l => l.kind === 'attackTap').length, 2);
+  assert.match(finish(game).text, /Constrictor Sage’s Renew ability tapped Temur Tawnyback.*Skimming Strike tapped Dragonologist.*7 life.*3 attackers dealt 8 damage.*2 first strike.*6 regular/);
+  for (const edit of [
+    s => { s[1].gameObjects[0].parentId = 99; },
+    s => { s[2].annotations = []; },
+    s => { s[4].persistentAnnotations = []; },
+    s => { s[5].annotations.pop(); },
+    s => { s[6].annotations = [annotate('TappedUntappedPermanent',0,21,{ tapped: 0 })]; },
+    s => { s[6].gameObjects = [{ instanceId: 21, isTapped: false }]; },
+    s => { s[8].players[0].lifeTotal = 0; }
+  ]) assert.equal(finish(run(edit)), undefined);
+  const wrap = eventWrapUpVerdict({ eliminated: true, games: [game] });
+  assert.match(wrap.recap[0].note, /tapped 2 of your creatures.*8 combat damage.*7 life/);
+});
+
+test('a single uncast spell can miss a color repeatedly even with strong IIH and a late mana rock', () => {
+  const spell = card(70, 'Dragonback Assault', '{3}{G}{U}{R}', 'Enchantment');
+  const rock = { ...card(71, 'Dragonstorm Globe', '{3}', 'Artifact'), rulesText: '{T}: Add one mana of any color.' };
+  const mana = Array.from({ length: 6 }, (_, i) => card(i+10, i < 3 ? 'Forest' : 'Island', '', 'Basic Land'));
+  const others = [81,82,83].map(i => card(i, 'Card ' + i, '{G}', 'Instant'));
+  const deck = { total: 40, cards: [spell,...others], lands: [{ quantity: 17 }] };
+  const seventeenLands = deck.cards.map(c => ({ name: c.name, gamesInHand: 5000, improvementInHand: 3 }));
+  const run = (taps, first = 1) => {
+    const tracker = new GameReviewTracker();
+    tracker.arm({ deck, draftId: 'synthetic-mana' });
+    const hand = [spell, ...others.slice(0,2)];
+    for (let n = 1; n <= 7; n++) {
+      tracker.consume(state({ turn: n*2, hand: n >= first ? hand : [], lands: mana.slice(0,n) }));
+    }
+    const lands = [...mana.map((c,i) => ({ ...c, tapped: i < taps })), rock];
+    tracker.consume(state({ turn: 14, hand, lands }));
+    tracker.consume(state({ turn: 14, hand, lands, complete: true, won: false }));
+    return analyzePostGameReview(tracker.snapshot().latest, { seventeenLands });
+  };
+  const game = run(3);
+  const p = game.postGame;
+  assert.equal(p.variance.you.kind, 'stable');
+  assert.equal(p.gameVerdict.label, 'COLOR SHORTAGE');
+  assert.match(p.variance.summary, /turns 6 and 7.*Dragonback Assault.*red.*Dragonstorm Globe.*4 untapped sources/);
+  assert.equal(p.drawQuality.tier, 'exceptional');
+  assert.match(p.drawQuality.summary, /Dragonback Assault counts as drawn/);
+  assert.deepEqual(p.contributions.lvp, []);
+  assert.equal(run(1).postGame.variance.you.colorShortage, undefined);
+  assert.equal(run(3,7).postGame.variance.you.colorShortage, undefined);
+  const wrap = eventWrapUpVerdict({ eliminated: true, games: [game] });
+  assert.match(wrap.recap[0].note, /Dragonback Assault/);
+  assert.doesNotMatch(wrap.action, /run it back/i);
+});
+
+test('event build counts follow the registered list even if labels drift or stay the same', () => {
+  const entries = ['Izzet','Izzet','Izzet','Temur'].map((name,i) => ({
+    draftId: 'same-draft', id: 'game' + i, completedAt: String(i), format: 'Quick Draft', won: i === 0,
+    deck: { name, total: 40, cards: [{ name: 'Dragon', quantity: 23 }], lands: [{ name: 'Island', quantity: 17 }] },
+    cardsPlayed: [{ name: 'Dragonologist', playerDamage: 1 }],
+    postGame: { variance: { you: {} }, contributions: { opponent: i < 2 ? [] : [{ name: 'Shrinekeeper', total: i + 12 }] } }
+  }));
+  const wrap = () => eventWrapUpVerdict(reviewEventGroups(entries)[0]);
+  assert.equal(wrap().title, 'Temur · 1-3');
+  const displayed = game => analyzePostGameReview({ ...game, status: 'complete' },
+    { event: reviewEventGroups(entries)[0] }).postGame.deckName;
+  assert.equal(displayed(entries[0]), 'Temur');
+  assert.equal(entries[0].deck.name, 'Izzet');
+  assert.equal(displayed({ ...entries[0], deck: { ...entries[0].deck, explicitSelection: true } }), 'Izzet');
+  assert.match(wrap().summary, /Shrinekeeper dealt 29 damage.*2 losses/);
+  assert.match(wrap().recap[3].note, /Shrinekeeper dealt 15/);
+  entries[3].deck.name = 'Izzet';
+  entries[3].deck.lands = [{ name: 'Island', quantity: 16 }, { name: 'Mountain', quantity: 1 }];
+  assert.equal(wrap().title, '1-3 across 2 builds');
 });

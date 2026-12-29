@@ -43,7 +43,7 @@ function opposingImpact(review, seat) {
       draws && draws + (draws === 1 ? ' card drawn' : ' cards drawn'),
       gain && gain + ' life gained'
     ].filter(Boolean).join(' · ');
-    return { name, label: total + ' TO YOU', detail };
+    return { name, total, label: total + ' TO YOU', detail };
   });
 }
 
