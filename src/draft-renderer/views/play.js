@@ -28,6 +28,7 @@ function renderReviewImpactList(id, cards, emptyText, formatter = null) {
 }
 
 function varianceLabel(entry) {
+  if (entry?.colorShortage) return 'SHORT ON ' + entry.colorShortage.name.toUpperCase();
   if (!entry || entry.level === 'LOW') return 'STABLE';
   return `${entry.level} · ${String(entry.kind || '').toUpperCase()}`;
 }
@@ -85,7 +86,7 @@ function reviewEventGroupCard(group, displayed, latest) {
     const resultClass = entry.won === true ? 'won' : (entry.won === false ? 'lost' : '');
     const chip = element('button', `review-game-chip ${resultClass} ${displayed && entry.id === displayed.id ? 'selected' : ''}`);
     chip.type = 'button';
-    const concedeNote = entry.earlyConcession ? ' · conceded early' : (/concede/i.test(String(entry.result?.reason || '')) ? ' · concede' : '');
+    const concedeNote = entry.result?.reason === 'Timeout' ? ' · timeout' : entry.earlyConcession ? ' · conceded early' : (/concede/i.test(String(entry.result?.reason || '')) ? ' · concede' : '');
     chip.append(
       element('strong', '', `G${entry.draftGameNumber} · ${entry.won === true ? 'WIN' : (entry.won === false ? 'LOSS' : '—')}`),
       element('small', '', `${entry.turns ? `${entry.turns} turns` : '—'}${concedeNote}`)
@@ -270,7 +271,7 @@ function renderReview() {
   shapeStat.title = gameShape.detail || '';
   const turningPoint = analysis.turningPoint || {};
   const turningPointCard = byId('review-turning-point-card');
-  turningPointCard.hidden = !turningPoint.detected || review.won;
+  turningPointCard.hidden = !turningPoint.detected || review.won || analysis.verdict?.title === turningPoint.title;
   if (!turningPointCard.hidden) {
     setText('review-turning-point-label', turningPoint.label || 'TACTICAL EXPOSURE');
     setText('review-turning-point-title', turningPoint.title || 'A tactical exposure changed the game');
@@ -283,6 +284,7 @@ function renderReview() {
   if (review.won && turningPoint.detected && (analysis.verdict?.scope !== 'game' || analysis.verdict?.label !== turningPoint.label)) {
     moments.push({ turn: turningPoint.turn, text: turningPoint.summary + ' ' + turningPoint.action });
   }
+  moments.sort((a, b) => a.turn - b.turn);
   const grouped = new Map();
   for (const moment of moments) {
     if (!grouped.has(moment.turn)) grouped.set(moment.turn, []);

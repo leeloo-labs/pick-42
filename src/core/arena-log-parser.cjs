@@ -229,9 +229,9 @@ class ArenaLogParser extends EventEmitter {
   }
 
   #handleClientMessage(message) {
-    const selected = message.declareAttackersResp?.selectedAttackers;
+    const { selectedAttackers: selected = [], autoDeclare } = message.declareAttackersResp || {};
     const turn = Number(this.state.turn?.number || 0);
-    if (!Array.isArray(selected) || !selected.length || !turn || !this.state.matchId || !this.state.localSeatId) return;
+    if (!Array.isArray(selected) || (!selected.length && autoDeclare !== true) || !turn || !this.state.matchId || !this.state.localSeatId) return;
     if (this.state.turn?.activeSeatId && Number(this.state.turn.activeSeatId) !== Number(this.state.localSeatId)) return;
 
     if (!this.pendingCombatChoice || Number(this.pendingCombatChoice.turn) !== turn) {
@@ -251,6 +251,8 @@ class ArenaLogParser extends EventEmitter {
       };
     }
 
+    // Attack All gives no IDs. Only the following Arena declaration establishes who attacked.
+    if (autoDeclare === true) this.pendingCombatChoice.attackersById.clear();
     for (const entry of selected) {
       const instanceId = Number(entry.attackerInstanceId || 0);
       if (!instanceId) continue;
@@ -338,7 +340,7 @@ class ArenaLogParser extends EventEmitter {
     if (this.state.turn.phase === 'Combat' && (previousTurn.phase !== 'Combat' ||
         previousTurn.number !== this.state.turn.number ||
         (this.state.turn.step === 'Begin combat' && previousTurn.step !== 'Begin combat'))) this.combatWindow++;
-    this.#reconcileCombatChoice();
+    this.#reconcileCombatChoice(update.gameObjects || []);
     if (previousTurn.step === 'Declare attackers' && this.state.turn.step !== 'Declare attackers') this.pendingCombatChoice = null;
     this.#applyActions(update.actions);
     this.state.reviewEvents = [];
@@ -456,6 +458,9 @@ class ArenaLogParser extends EventEmitter {
       const next = { ...previous, ...patch, zoneId };
       if (Array.isArray(patch.objectInstanceIds)) {
         next.objectInstanceIds = patch.objectInstanceIds.map(Number);
+      } else if ((patch.type === 'ZoneType_Hand' && patch.ownerSeatId) || patch.type === 'ZoneType_Stack') {
+        // Arena omits the repeated field on an explicitly empty hand or stack.
+        next.objectInstanceIds = [];
       }
       this.zones.set(zoneId, next);
 
@@ -495,13 +500,15 @@ class ArenaLogParser extends EventEmitter {
     }
   }
 
-  #reconcileCombatChoice() {
+  #reconcileCombatChoice(patches) {
     const turn = Number(this.state.turn?.number || 0);
     if (!this.pendingCombatChoice || Number(this.pendingCombatChoice.turn) !== turn) return;
     if (Number(this.state.turn?.activeSeatId || 0) !== Number(this.state.localSeatId || 0)) return;
+    const declared = new Set(patches.filter(p => ['AttackState_Declared', 'AttackState_Attacking'].includes(p.attackState))
+      .map(p => Number(p.instanceId)));
     const attacking = this.#cardsInZone('ZoneType_Battlefield')
       .filter((card) => Number(card.controllerSeatId) === Number(this.state.localSeatId))
-      .filter((card) => ['AttackState_Declared', 'AttackState_Attacking'].includes(card.attackState));
+      .filter((card) => declared.has(card.instanceId));
     if (!attacking.length) return;
     for (const card of attacking) this.pendingCombatChoice.attackersById.set(Number(card.instanceId), card);
     const existing = this.state.combatChoices.find((entry) => entry.id === this.pendingCombatChoice.id);
@@ -529,7 +536,8 @@ class ArenaLogParser extends EventEmitter {
     const own = (id) => {
       const obj = this.objects.get(id);
       const card = obj?.grpId ? this.#cardForObject(obj) : this.handIdentities.get(this.#stableInstanceId(id));
-      if (!card?.grpId || !this.state.localSeatId || card.ownerSeatId !== this.state.localSeatId) return null;
+      if (!card?.grpId || !this.state.localSeatId || card.ownerSeatId !== this.state.localSeatId ||
+          (card.controllerSeatId && card.controllerSeatId !== this.state.localSeatId)) return null;
       return { name: card.name, ownerSeatId: card.ownerSeatId, stableId: card.stableId, instanceId: id, grpId: card.grpId, objectType: card.objectType };
     };
     const origin = (id) => {
@@ -555,7 +563,12 @@ class ArenaLogParser extends EventEmitter {
         if (!types.includes('AnnotationType_ZoneTransfer')) continue;
         const category = this.#annotationString(a, ['category']);
         if (category === 'PlayLand') link('land', own(id), own(id));
-        if (category === 'Draw') link('draw', origin(from), own(id));
+        if (category === 'Draw') {
+          const creator = origin(from);
+          const drawn = own(id);
+          if (creator && drawn) this.state.reviewEvents.push({ kind: 'draw', turn, source: creator,
+            target: drawn, activationId: from, stateId: update.gameStateId });
+        }
         if (category === 'Return' && this.zones.get(this.#annotationNumber(a, ['zone_dest']))?.type === 'ZoneType_Hand') {
           link('return', origin(from), own(id));
         }
@@ -569,6 +582,7 @@ class ArenaLogParser extends EventEmitter {
       category: a => this.#annotationString(a, ['category']),
       parent: id => this.abilityParents.get(id),
       card: id => this.#cardForObject(this.objects.get(id)),
+      visibleToOwner: id => ['Visibility_Private', 'Visibility_Public'].includes(this.objects.get(id)?.visibility),
       battlefield: () => this.#cardsInZone('ZoneType_Battlefield'),
       stack: () => this.#cardsInZone('ZoneType_Stack')
     });
@@ -697,6 +711,9 @@ class ArenaLogParser extends EventEmitter {
       const rootObject = this.handIdentities.get(rootId) || this.objects.get(rootId);
       const identity = (rootObject?.grpId ? rootObject : null) || (direct?.grpId ? direct : null) || direct || { instanceId: castId };
       const sourceCard = this.#cardForObject(identity);
+      // Printed identity follows the root. Casting control belongs to the stack object.
+      const controller = Number(direct?.controllerSeatId || sourceCard?.controllerSeatId || sourceCard?.ownerSeatId);
+      if (sourceCard && controller) sourceCard.controllerSeatId = controller;
       const faceCard = direct?.grpId && rootObject?.grpId && Number(direct.grpId) !== Number(rootObject.grpId)
         ? this.#cardForObject(direct)
         : null;
@@ -706,7 +723,7 @@ class ArenaLogParser extends EventEmitter {
         ? this.#annotationNumber(change, ['orig_id']) : null;
       const spell = faceCard || sourceCard;
       this.tokenSpells.delete(castId);
-      if (spell?.ownerSeatId === this.state.localSeatId && spell.grpId &&
+      if (controller === this.state.localSeatId && spell?.ownerSeatId === this.state.localSeatId && spell.grpId &&
           /\b(Instant|Sorcery)\b/.test(spell.typeLine) && /\bcreate\b.*\btokens?\b/i.test(spell.rulesText)) {
         this.tokenSpells.set(castId, { turn: this.state.turn.number, grpId: spell.grpId, handId });
       }
@@ -716,7 +733,7 @@ class ArenaLogParser extends EventEmitter {
         stateId: update.gameStateId,
         stackId: castId,
         title: sourceCard?.name ? `${sourceCard.name} cast` : 'A spell was cast',
-        detail: faceCard?.name ? `as ${faceCard.name}` : this.#seatLabel(sourceCard?.ownerSeatId),
+        detail: faceCard?.name ? `${this.#seatLabel(controller)} · as ${faceCard.name}` : this.#seatLabel(controller),
         sourceCard,
         faceCard
       };

@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 16);
+  assert.equal(review.captureVersion, 17);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -2123,4 +2123,139 @@ test('four missed land drops survive a late fourth land and do not turn an unaff
   timeline[5].gameTurn = 11;
   game.playerMana.you.sample.complete = false;
   assert.equal(analyzePostGameReview(game).postGame.variance.you.stall, null);
+});
+
+function rakdosReplay(which, edit = () => {}) {
+  const fixture = require('../fixtures/review-rakdos.cjs');
+  const parser = new ArenaLogParser({ catalog: fixture.catalog });
+  const tracker = new GameReviewTracker();
+  tracker.arm({ deck: { total: 40, cards: Object.values(fixture.catalog) } });
+  parser.on('state', s => tracker.consume(s));
+  const updates = structuredClone(fixture[which]);
+  edit(updates);
+  for (const [i, update] of updates.entries()) {
+    parser.feed(JSON.stringify(update.type ? update : { type: 'GREMessageType_GameStateMessage',
+      systemSeatIds: [1], gameStateMessage: { gameStateId: i + 1, ...update } }));
+  }
+  return { ...analyzePostGameReview(tracker.snapshot().latest), state: parser.snapshot() };
+}
+
+test('Attack All requires actual attackers, a tapped last creature and enough visible power', () => {
+  const replay = rakdosReplay('attack');
+  assert.equal(replay.postGame.turningPoint.kind, 'attack-risk');
+  assert.match(replay.postGame.turningPoint.summary, /7 life before combat.*8 power/);
+  assert.doesNotMatch(replay.postGame.turningPoint.summary, /lethal|would have/);
+  for (const edit of [
+    s => { delete s[2].gameObjects[0].attackState; },
+    s => { s[2].gameObjects[0].isTapped = false; },
+    s => { s[0].gameObjects[1].power = 6; },
+    s => { s[3].annotations = []; }
+  ]) assert.equal(rakdosReplay('attack', edit).postGame.turningPoint.detected, false);
+});
+
+test('a borrowed spell uses the stack controller and explicit empty zones clear stale IDs', () => {
+  const game = rakdosReplay('borrowed');
+  assert.equal(game.state.hand.length, 0);
+  assert.equal(game.state.stack.length, 0);
+  assert.equal(game.state.graveyard.length, 1);
+  assert.equal(game.cardsPlayed.length, 0);
+  assert.match(game.state.events.find(e => e.kind === 'cast').detail, /Opponent/);
+  assert.match(game.postGame.highlights.find(h => h.borrowed).text, /opponent cast Burn Together/);
+  assert.equal(rakdosReplay('borrowed', s => { s[1].gameObjects[0].controllerSeatId = 1; }).cardsPlayed.length, 1);
+});
+
+test('scry draws, deathtouch, death counters and mixed lethal require exact matching evidence', () => {
+  const game = rakdosReplay('support');
+  const text = game.postGame.highlights.map(h => h.text).join(' ');
+  assert.match(text, /Crystal Grotto.*Piper on top.*drew it on turn 4/);
+  assert.match(text, /Piper gave your Rat deathtouch.*3 damage to Guard/);
+  assert.match(text, /Rat died and you sacrificed Piper.*4\/4/);
+  assert.equal(game.links.filter(l => l.kind === 'utilityMana').length, 1);
+  assert.match(game.postGame.turningPoint.summary, /Crescendo gave Sell-Sword \+2.*6 combat damage/);
+  assert.match(game.postGame.turningPoint.action, /Flick dealt the final point/);
+  const missing = rakdosReplay('support', s => {
+    s[0].gameObjects[2].visibility = 'Visibility_Hidden';
+    s[4].persistentAnnotations[0].affectedIds = [46];
+    s[7].annotations[1].details[1].valueInt32 = [1];
+    s[10].persistentAnnotations = [];
+    s[13].players[0].lifeTotal = -1;
+  });
+  assert.ok(!missing.links.some(l => ['landScry', 'scryDraw', 'deathtouch', 'deathCounters', 'boostHit'].includes(l.kind)));
+  assert.equal(missing.postGame.turningPoint.detected, false);
+  const different = rakdosReplay('support', s => { s[2].annotations[0].details[0].valueInt32 = [99]; });
+  assert.ok(!different.links.some(l => l.kind === 'scryDraw'));
+});
+
+test('a spent Treasure only excuses cards held with it, and a filter costs a second mana', () => {
+  const grotto = require('../fixtures/review-rakdos.cjs').catalog[204];
+  const red = card(1, 'Mountain', '', 'Basic Land');
+  const spell = card(2, 'Black spell', '{B}', 'Instant');
+  assert.equal(castingProblem(spell, [grotto], {}).kind, 'color');
+  assert.equal(castingProblem(spell, [grotto, red], {}), null);
+  assert.equal(castingProblem({ ...spell, manaCost: '{1}{B}' }, [grotto, red], {}).kind, 'color');
+  assert.equal(castingProblem({ ...spell, manaCost: '{B}{B}' }, [grotto, red, red], {}).kind, 'color');
+  const tracker = new GameReviewTracker();
+  tracker.arm({ deck: { total: 40, cards: [spell] } });
+  const treasure = card(3, 'Treasure', '', 'Token Artifact — Treasure');
+  tracker.consume(state({ turn: 1, lands: [red, treasure], hand: [spell] }));
+  const hand = [spell, card(4, 'Drawn later', '{B}', 'Instant')];
+  tracker.consume(state({ turn: 1, lands: [red], hand }));
+  tracker.consume(state({ turn: 3, lands: [red], hand }));
+  tracker.consume(state({ turn: 5, lands: [red], hand, complete: true, won: false }));
+  const review = tracker.snapshot().latest;
+  assert.deepEqual(review.stranded.map(s => s.turns), [3, 2]);
+  const pg = analyzePostGameReview({ ...review, result: { reason: 'Game' } }).postGame;
+  assert.equal(pg.variance.you.colorShortage.count, 2);
+  assert.deepEqual(pg.contributions.lvp, []);
+});
+
+test('timeouts keep the record but supply no series, wrap-up or card evidence', () => {
+  const game = { ...rakdosReplay('support'), draftId: 'timeout', format: 'Premier Draft' };
+  const timed = { ...game, id: 'timed', result: { winnerSeatId: 1, reason: 'Timeout' } };
+  const pg = analyzePostGameReview(timed, { relatedReviews: [game] }).postGame;
+  assert.equal(pg.series.record, '2–0');
+  assert.equal(pg.series.evidenceGames, 1);
+  assert.equal(pg.series.verdict, null);
+  assert.equal(pg.gameShape.label, 'TIMEOUT');
+  assert.equal(pg.verdict.label, 'TIMEOUT');
+  assert.deepEqual(pg.contributions.mvp, []);
+  assert.deepEqual(pg.contributions.lvp, []);
+  const wrap = eventWrapUpVerdict({ eliminated: true, games: [game, { ...timed, postGame: pg }] });
+  assert.match(wrap.summary, /1 timeout/);
+  assert.doesNotMatch(wrap.summary, /MVP|scried/);
+  assert.match(wrap.recap[1].note, /Timeout/);
+});
+
+test('the event counts verified Grotto selections, payments and draws separately across games', () => {
+  const one = rakdosReplay('support');
+  const two = rakdosReplay('support', s => {
+    s[1].annotations[0].details[0].key = 'bottomIds';
+    s[9].annotations.push(s[9].annotations.at(-1));
+  });
+  const wrap = eventWrapUpVerdict({ eliminated: true, games: [one, two] });
+  assert.match(wrap.summary, /scried 2 times with Crystal Grotto, kept 1 on top and drew 1 of those next.*2 colorless mana/);
+  const old = { ...one, playerMana: undefined, drawnCards: [{ name: 'Mountain', quantity: 3 }],
+    postGame: { variance: { you: { observedLands: 3, colorShortage: { detail: 'Missing black mana.' } } } } };
+  assert.equal(eventWrapUpVerdict({ eliminated: true, games: [old] }).recap[0].note, 'Missing black mana.');
+});
+
+test('a Treasure and sacrifice are credited only to the matched cast or activation', () => {
+  const source = { instanceId: 1, name: 'Flick' };
+  const target = { instanceId: 2, name: 'Treasure' };
+  const spell = { instanceId: 3, name: 'Nightmare' };
+  const butcher = { instanceId: 4, name: 'Butcher' };
+  const links = [
+    { kind: 'token', source, target, stateId: 3 },
+    { kind: 'draw', source, target: { instanceId: 5, name: 'Nightmare' }, stateId: 3 },
+    { kind: 'cast', source: spell, handId: 5 },
+    { kind: 'treasureMana', source: target, target: spell },
+    { kind: 'sacrifice', source: butcher, target: { instanceId: 7, name: 'Rat' }, activationId: 8, stateId: 6 },
+    { kind: 'draw', source: butcher, target: { instanceId: 9, name: 'Swamp' }, activationId: 8, stateId: 7 }
+  ].map(l => ({ ...l, turn: 10 }));
+  const replay = () => analyzePostGameReview({ links, status: 'complete', won: true, result: { winnerSeatId: 1 } })
+    .postGame.highlights.map(h => h.text).join(' ');
+  assert.match(replay(), /Flick drew Nightmare and its Treasure helped cast it.*sacrificed Rat to Butcher and drew Swamp/);
+  links[2].handId = 55;
+  links[5].activationId = 88;
+  assert.doesNotMatch(replay(), /drew Nightmare|drew Swamp/);
 });

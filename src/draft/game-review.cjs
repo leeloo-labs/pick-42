@@ -7,10 +7,11 @@ const { normalizeCardName } = require('./csv.cjs');
 const { combatBlocks, lateRecovery } = require('./review-sequences.cjs');
 const { winningFinish, reviewHighlights, stunInvestments, drawnAnswer, answerUntap } = require('./review-highlights.cjs');
 
+const { isManaFilter } = require('../core/review-utility.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 16;
+const CAPTURE_VERSION = 17;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -52,6 +53,15 @@ function missingPips(card, sources, lands, treasures = 0) {
     .concat(profile.hybridGroups);
   const options = lands ? lands.map(cardColors)
     : COLORS.flatMap(color => Array.from({ length: Math.min(costs.length, Number(sources[color]) || 0) }, () => [color]));
+  // A filter taps itself and needs another mana. Each activation reduces
+  // the pool by one, even for a spell with a generic component.
+  let spare = options.length + treasures - manaValue(card.manaCost);
+  lands?.forEach((land, i) => {
+    if (spare > 0 && isManaFilter(land)) {
+      options[i] = COLORS;
+      spare--;
+    }
+  });
   for (let i = 0; i < treasures; i++) options.push(COLORS);
   const paid = new Map();
   function assign(pip, visited) {
@@ -80,13 +90,13 @@ function sourceCounts(lands) {
   return counts;
 }
 
-function castingProblem(card, lands, sources) {
+function castingProblem(card, lands, sources, treasures = 0) {
   if (!card || isLand(card)) return null;
   const value = manaValue(card.manaCost);
-  if (lands.length < value && hasConditionalCostReduction(card)) return null;
-  if (lands.length < value) return { kind: 'curve', missingColors: [], manaValue: value };
+  if (lands.length + treasures < value && hasConditionalCostReduction(card)) return null;
+  if (lands.length + treasures < value) return { kind: 'curve', missingColors: [], manaValue: value };
 
-  const missingColors = missingPips(card, sources, lands);
+  const missingColors = missingPips(card, sources, lands, treasures);
   return missingColors.length
     ? { kind: 'color', missingColors, manaValue: value }
     : null;
@@ -413,7 +423,7 @@ function playerVariance(player, review, local) {
     origins.other && `${origins.other} from other sources`
   ].filter(Boolean);
   const development = timeline.length
-    ? `${final.lands} lands after ${final.playerTurn} turns · ${missed.length} turn${missed.length === 1 ? '' : 's'} without an observed land increase or play${local ? '' : ` · ${Number(final.visibleNonlands || 0)} nonland cards visible in public zones`}`
+    ? `${final.lands} lands after ${final.playerTurn} turns · ${missed.length} turn${missed.length === 1 ? '' : 's'} without an observed land increase or play${local ? '' : ` · ${Number(final.visibleNonlands || 0)} nonland card${Number(final.visibleNonlands) === 1 ? '' : 's'} visible in public zones`}`
     : 'No reliable turn-by-turn mana record';
   return {
     level,
@@ -431,6 +441,22 @@ function playerVariance(player, review, local) {
   };
 }
 
+function colorShortage(review) {
+  const held = (review.stranded || []).filter(c => c.kind === 'color' && c.turns >= 2 && c.missingColors?.length === 1 &&
+    !review.cardsPlayed?.some(p => p.name === c.name));
+  const names = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' };
+  for (const [color, name] of Object.entries(names)) {
+    const group = held.filter(c => c.missingColors[0] === color);
+    const count = new Set(group.map(c => c.name)).size;
+    if (count < 2) continue;
+    const turns = new Set(group.flatMap(c => c.turnNumbers || [])).size;
+    const detail = `Missing ${name} mana affected ${count} different spells` +
+      (turns ? ` across ${turns} of your turns.` : '.');
+    return { color, name, count, turns, detail };
+  }
+  return null;
+}
+
 function varianceAnalysis(review) {
   const you = playerVariance(review.playerMana?.you, review, true);
   const opponent = playerVariance(review.playerMana?.opponent, review, false);
@@ -440,6 +466,11 @@ function varianceAnalysis(review) {
     opponent.detail = development;
   }
   const level = severityValue(you.level) >= severityValue(opponent.level) ? you.level : opponent.level;
+  const shortage = colorShortage(review);
+  if (shortage) {
+    you.colorShortage = shortage;
+    return { level, you, opponent, headline: 'Short on ' + shortage.name + ' mana', summary: shortage.detail };
+  }
   if (you.stall && you.kind === 'starved') {
     const treasures = new Set((review.links || []).filter(l => l.kind === 'token' && l.target.name === 'Treasure').map(l => l.target.instanceId));
     const held = review.stranded?.find(c => c.kind === 'curve' && c.turns >= 2 && c.manaValue > you.finalLands &&
@@ -565,6 +596,10 @@ function drawQualityAnalysis(review, seventeenLands = []) {
 }
 
 function contributionAnalysis(review, variance) {
+  if (timeout(review)) {
+    const reason = 'Limited evidence from a timeout.';
+    return { mvp: [], lvp: [], damage: [], mvpEmpty: reason, lvpEmpty: reason };
+  }
   const deckNames = new Set((review.deck?.cards || []).map((card) => normalizeCardName(card.name)));
   const played = (review.cardsPlayed || []).filter((card) => deckNames.has(normalizeCardName(card.name)));
   const damage = played.filter(card => card.damage > 0)
@@ -611,6 +646,9 @@ function contributionAnalysis(review, variance) {
       const token = links.find(l => l.kind === 'token' && l.target.instanceId === source.instanceId);
       credit(token?.source || source, 'BLOCK', (token ? 'Token blocked ' : 'Blocked ') + target.name + ' on turn ' + turn);
     }
+    if (kind === 'deathtouch') credit(source, 'DEATHTOUCH', target.name + ' dealt ' + link.amount + ' to ' + link.victim.name + ', which died from deathtouch');
+    if (kind === 'deathCounters') credit(source, 'COUNTERS', 'Entered as a ' + link.power + '/' + link.toughness + ' after ' + link.deaths.length + ' creature deaths');
+    if (kind === 'boostHit') credit(source, 'COMBAT', '+' + link.bonus + ' power when ' + target.name + ' dealt ' + link.amount + ' damage');
     if (kind === 'selectionCast') credit(source, 'CARD SELECTION', `Found ${target.name} on turn ${link.selectedTurn}, cast on turn ${turn}`);
     if (kind === 'landReturn') {
       const played = links.some(l => l.kind === 'recoveredPlay' && l.handId === target.instanceId);
@@ -675,7 +713,8 @@ function contributionAnalysis(review, variance) {
   const playedNames = new Set(played.map((card) => normalizeCardName(card.name)));
   const drawnNames = new Set((review.drawnCards || review.cardsSeen || []).map((card) => normalizeCardName(card.name)));
   const lvp = (review.stranded || [])
-    .filter(card => !(variance.you.kind === 'starved' && card.kind === 'curve' && card.manaValue > variance.you.finalLands))
+    .filter(card => card.kind !== 'color' && !review.stranded.some(other => other.name === card.name && other.kind === 'color'))
+    .filter(card => !limitedResult(review) && !(variance.you.kind === 'starved' && card.kind === 'curve'))
     .filter((card) => card.turns >= 2 && drawnNames.has(normalizeCardName(card.name)) && !playedNames.has(normalizeCardName(card.name)))
     .slice(0, 2)
     .map((card) => ({
@@ -720,9 +759,39 @@ function canBlockFlying(card) {
     && (hasKeyword(card, 'flying') || hasKeyword(card, 'reach'));
 }
 
+// A precombat concession can establish exposure, never damage or a forced loss.
+function attackExposure(review, choices) {
+  const end = review.endBoard;
+  if (review.result?.reason !== 'Concede' || end?.phase !== 'First main' || end.stack !== 0) return null;
+  const choice = choices.filter(c => c.turn === review.turns - 1).at(-1);
+  const final = review.gameTrajectory?.at(-1);
+  if (!choice || final?.gameTurn !== review.turns || final.activeSeatId !== choice.opponentSeatId ||
+      !(final.you.life > 0 && final.opponent.life > 0) || final.you.life !== choice.board.you.life) return null;
+  const ours = end.creatures.filter(c => c.controllerSeatId === choice.localSeatId);
+  if (ours.length !== 1 || !ours[0].tapped || choice.board.you.creatures?.length !== 1) return null;
+  const attacker = choice.board.you.creatures[0];
+  if (attacker.tapped || attacker.instanceId !== ours[0].instanceId || /can't block|vigilance/i.test(attacker.rulesText) ||
+      !choice.attackers.some(a => a.instanceId === attacker.instanceId)) return null;
+  const hit = review.damageEvents?.find(e => e.turn === choice.turn && e.combatDamage && e.amount > 0 &&
+    e.sourceCard?.instanceId === attacker.instanceId && e.affectedIds?.includes(choice.opponentSeatId));
+  if (!hit) return null;
+  const threats = end.creatures.filter(c => c.controllerSeatId === choice.opponentSeatId && !c.tapped && !c.defender &&
+    c.power > 0 && choice.board.opponent?.creatures?.some(old => old.instanceId === c.instanceId));
+  const power = threats.reduce((n, c) => n + c.power, 0);
+  if (power < final.you.life) return null;
+  return {
+    detected: true, kind: 'attack-risk', label: 'ATTACK RISK', confidence: 'VISIBLE BOARD · BEFORE COMBAT',
+    title: `Turn ${choice.turn} · ${attacker.name} attacked for ${hit.amount} and left no untapped creature.`,
+    summary: `You conceded at ${final.you.life} life before combat. Your opponent had ${power} power in untapped creatures.`,
+    action: `Holding ${attacker.name} back was an alternative to compare.`,
+    evidence: { power, life: final.you.life, choiceTurn: choice.turn }
+  };
+}
+
 function turningPointAnalysis(review) {
   const unavailable = (reason) => ({ detected: false, reason });
   if (!review || review.status === 'recording') return unavailable('Waiting for the game to finish.');
+  if (timeout(review)) return unavailable('Game ended by timeout.');
   if (review.won === true) return winningFinish(review);
   if (review.won !== false) return unavailable('Waiting for a recorded result.');
 
@@ -730,6 +799,8 @@ function turningPointAnalysis(review) {
   const damageEvents = (review.damageEvents || [])
     .filter((event) => event?.kind === 'damage' && Number(event.amount || 0) > 0 && event.sourceCard)
     .sort((left, right) => Number(right.turn || 0) - Number(left.turn || 0));
+  const risk = attackExposure(review, choices);
+  if (risk) return risk;
   if (!choices.length || !damageEvents.length) return unavailable('No complete attacker-choice and lethal-damage pair was recorded.');
 
   const trajectory = review.gameTrajectory || [];
@@ -738,7 +809,7 @@ function turningPointAnalysis(review) {
     const lethalTurn = Number(lethal.turn || 0);
     const source = lethal.sourceCard;
     const hitYou = (lethal.affectedIds || []).some((id) => Number(id) === localSeatId);
-    if (!hitYou || Number(source.ownerSeatId || source.controllerSeatId || 0) === localSeatId) continue;
+    if (!hitYou || Number(source.controllerSeatId || source.ownerSeatId || 0) === localSeatId) continue;
     if (!hasKeyword(source, 'flying') || !hasKeyword(source, 'menace')) continue;
 
     const choice = choices
@@ -804,7 +875,7 @@ function turningPointAnalysis(review) {
 
 function dominanceAnalysis(review) {
   const trajectory = (review.gameTrajectory || []).filter((snapshot) => snapshot?.you && snapshot?.opponent);
-  if (!review.won || trajectory.length < 6) {
+  if (!review.won || timeout(review) || trajectory.length < 6) {
     return {
       available: trajectory.length >= 6,
       tier: 'none',
@@ -937,7 +1008,7 @@ function defenseAnalysis(review) {
     // Restrict the estimate to basics and explicit, unconditional tap abilities.
     // A fetch land or an unrecognized utility land isn't free generic mana.
     const sources = lands.flatMap(land => {
-      if (Object.values(COLOR_NAMES).includes(land.name)) return [land];
+      if (Object.values(COLOR_NAMES).includes(land.name) || isManaFilter(land)) return [land];
       const lines = (land.rulesText || '').split('\n').filter(line =>
         /^\{T\}: Add \{[WUBRGC]\}(?:(?:,? (?:or )?)\{[WUBRGC]\})*\.$/.test(line));
       return lines.length ? [{ ...land, rulesText: lines.join('\n') }] : [];
@@ -975,6 +1046,15 @@ function defenseAnalysis(review) {
 }
 
 function gameShapeAnalysis(review, dominance = dominanceAnalysis(review), defense = defenseAnalysis(review)) {
+  if (timeout(review)) {
+    return { available: false, tier: 'unrated', label: 'TIMEOUT',
+      headline: 'Limited evidence', detail: 'Only the result counts toward the event record.' };
+  }
+  const shortage = review?.status === 'complete' && colorShortage(review);
+  if (shortage && shortage.count >= 3 && shortage.turns >= 3) {
+    return { available: true, tier: 'color-shortage', label: 'COLOR SHORTAGE',
+      headline: 'Short on ' + shortage.name + ' mana', detail: shortage.detail };
+  }
   const trajectory = (review?.gameTrajectory || []).filter((snapshot) => snapshot?.you && snapshot?.opponent);
   if (review?.status === 'recording' || trajectory.length < 10) {
     return {
@@ -1112,8 +1192,16 @@ function celebrateBlowout(review, dominance, baseVerdict, series) {
   };
 }
 
-// A loss conceded within the first few of the player's turns reads as an abandoned
-// game (an interruption, a misclick queue), not a test of the deck.
+// Never infer intent from a client timeout or an early concession.
+function timeout(review) {
+  return review?.result?.reason === 'Timeout';
+}
+
+function limitedResult(review) {
+  return timeout(review) || isEarlyConcession(review) ||
+    (review?.won === true && review.result?.reason === 'Concede' && review.yourTurnsObserved <= 4);
+}
+
 function isEarlyConcession(review) {
   if (review?.won !== false) return false;
   if (!/concede/i.test(String(review.result?.reason || ''))) return false;
@@ -1131,6 +1219,15 @@ function verdictAnalysis(review, { variance, drawQuality, contributions, gameSha
     };
   }
 
+  if (timeout(review)) {
+    return { tone: 'neutral', label: 'TIMEOUT', title: review.won ? 'Win by timeout' : 'Loss by timeout',
+      summary: 'Arena recorded a timeout. The result counts toward the event record.',
+      action: 'This game is excluded from deck and card assessments.' };
+  }
+  if (limitedResult(review) && review.won) {
+    return { tone: 'neutral', label: 'LIMITED EVIDENCE', title: 'Your opponent conceded early.',
+      summary: 'The win counts toward the event record.', action: 'This game is excluded from deck trends.' };
+  }
   if (isEarlyConcession(review)) {
     return {
       tone: 'retry',
@@ -1171,6 +1268,10 @@ function verdictAnalysis(review, { variance, drawQuality, contributions, gameSha
       action: lvp ? 'One game offers limited evidence for a change.' : 'No clear reason to change the build from this game.'
     };
   }
+  if (turningPoint.kind === 'attack-risk') {
+    const { label, title, summary, action } = turningPoint;
+    return { tone: 'caution', label, title, summary, action };
+  }
   if (!won && turningPoint.detected) {
     return {
       tone: 'retry',
@@ -1181,6 +1282,10 @@ function verdictAnalysis(review, { variance, drawQuality, contributions, gameSha
     };
   }
 
+  if (!won && yourVariance.colorShortage) {
+    return { tone: 'caution', label: 'COLOR SHORTAGE', title: variance.headline, summary: variance.summary,
+      action: 'The missing color limits what this game says about those cards.' };
+  }
   if (!won && gameShape?.tier === 'one-sided') {
     return {
       tone: 'neutral', label: 'BOARD PRESSURE', title: gameShape.headline, summary: gameShape.detail,
@@ -1389,7 +1494,8 @@ function reviewSeriesAnalysis(review, relatedReviews, seventeenLands) {
 
   // Early concessions keep their place in the record but contribute no card-level
   // evidence: an abandoned game must not feed repeated-signal conclusions.
-  const entries = completed.filter(candidate => !isEarlyConcession(candidate)).map(candidate => {
+  const eligible = completed.filter(candidate => !limitedResult(candidate));
+  const entries = eligible.map(candidate => {
     const variance = varianceAnalysis(candidate);
     return {
       review: candidate, variance,
@@ -1412,7 +1518,7 @@ function reviewSeriesAnalysis(review, relatedReviews, seventeenLands) {
   }
   const repeatedLvp = [...lvpCounts.values()].sort((left, right) => right.count - left.count || left.name.localeCompare(right.name))[0] || null;
   const relevantSuggestion = repeatedLvp
-    ? completed.slice().reverse().find((candidate) => candidate.suggestion?.kind !== 'hold' && normalizeCardName(candidate.suggestion?.title).includes(normalizeCardName(repeatedLvp.name)))?.suggestion
+    ? eligible.slice().reverse().find((candidate) => candidate.suggestion?.kind !== 'hold' && normalizeCardName(candidate.suggestion?.title).includes(normalizeCardName(repeatedLvp.name)))?.suggestion
     : null;
   const summary = {
     games: completed.length,
@@ -1430,12 +1536,15 @@ function reviewSeriesAnalysis(review, relatedReviews, seventeenLands) {
     strongDrawLosses: entries.filter((entry) => !entry.review.won && !entry.turningPoint.detected && ['near-ceiling', 'exceptional', 'strong'].includes(entry.drawQuality.tier)).length,
     drawTiers: entries.reduce((counts, entry) => ({ ...counts, [entry.drawQuality.tier]: (counts[entry.drawQuality.tier] || 0) + 1 }), {}),
     repeatedLvp: repeatedLvp?.count >= 2 ? repeatedLvp : null,
+    evidenceGames: eligible.length,
+    timeouts: completed.filter(timeout).length,
     abandonedLosses: completed.filter((candidate) => isEarlyConcession(candidate)).length,
     changeSuggestion: relevantSuggestion || null
   };
   return {
     ...summary,
-    verdict: completed.length >= 2 ? seriesVerdictAnalysis(summary) : null
+    verdict: eligible.length >= 2 ? seriesVerdictAnalysis({ ...summary, games: eligible.length,
+      wins: eligible.filter(g => g.won).length, losses: eligible.filter(g => !g.won).length }) : null
   };
 }
 
@@ -1484,7 +1593,7 @@ function deviationPhrase(deviation) {
 function applyDeviationToVerdict(verdict, review, deviation, contributions) {
   if (!deviation?.comparable || !deviation.differs || !verdict) return verdict;
   const next = { ...verdict, deviation: { ...deviation, phrase: deviationPhrase(deviation) } };
-  if (review.won !== false || isEarlyConcession(review)) return next;
+  if (review.won !== false || limitedResult(review) || ['COLOR SHORTAGE', 'ATTACK RISK'].includes(verdict.label)) return next;
   const addedNames = new Set(deviation.added.map((entry) => entry.name));
   const lvp = contributions?.lvp?.[0] || null;
   const restore = deviation.cut[0]?.name || null;
@@ -1590,7 +1699,7 @@ function reviewEventGroups(reviews, { currentDraftId = null, currentFormat = nul
       status: trophy ? 'trophy' : (eliminated ? 'eliminated' : (isCurrent ? 'live' : 'ended')),
       isCurrent,
       latestAt: ordered.length ? String(ordered[ordered.length - 1].completedAt || '') : String(manualEntry?.updatedAt || ''),
-      games: ordered.map((game, index) => ({ ...game, draftGameNumber: index + 1, earlyConcession: isEarlyConcession(game) }))
+      games: ordered.map((game, index) => ({ ...game, draftGameNumber: index + 1, earlyConcession: !timeout(game) && limitedResult(game) }))
     });
   }
 
@@ -1600,8 +1709,24 @@ function reviewEventGroups(reviews, { currentDraftId = null, currentFormat = nul
 function eventGameNote(game) {
   const { variance, gameShape, turningPoint } = game.postGame;
   const mana = variance?.you;
+  if (timeout(game)) return 'Timeout · result only';
   if (game.earlyConcession) return 'Early concession · limited evidence';
+  if (turningPoint?.kind === 'attack-risk') return turningPoint.title + ' ' + turningPoint.summary;
   if (turningPoint?.detected) return turningPoint.title;
+  if (mana?.colorShortage) {
+    const basics = (game.drawnCards || []).filter(c => BASIC_LAND_NAMES.has(c.name));
+    const count = basics.reduce((sum, c) => sum + c.quantity, 0);
+    if (basics.length === 1 && count > 0 && count === mana.observedLands && game.playerMana?.you?.sample?.complete) {
+      return `${count} × ${basics[0].name} in ${game.playerMana.you.sample.cards} cards · short on ${mana.colorShortage.name} mana`;
+    }
+    return mana.colorShortage.detail;
+  }
+  const borrowed = game.postGame.highlights?.find(h => h.borrowed);
+  if (borrowed) return borrowed.text;
+  const sacrifice = game.postGame.highlights?.find(h => h.sacrifice);
+  if (sacrifice && mana?.kind === 'starved') return 'Mana shortage · ' + sacrifice.text;
+  const concession = game.postGame.highlights?.find(h => h.concession);
+  if (concession && !game.postGame.highlights.some(h => h.beforeConcession)) return concession.text;
   if (game.postGame.gameVerdict?.combatLesson) return game.postGame.gameVerdict.title;
   if (gameShape?.tier === 'recovery') return gameShape.detail;
   if (mana?.stall && mana.kind === 'starved') return mana.stall.detail;
@@ -1641,6 +1766,12 @@ function repeatedCard(games, pick) {
 }
 
 function eventTakeaway(games) {
+  const shortage = games.find(g => g.postGame.variance?.you?.colorShortage);
+  if (shortage) {
+    const mana = shortage.postGame.variance.you;
+    const treasure = shortage.postGame.highlights?.find(h => h.treasure);
+    return `Game ${shortage.draftGameNumber} · ${mana.colorShortage.detail}` + (treasure ? ' ' + treasure.text : '');
+  }
   const color = games.flatMap(game => (game.stranded || [])
     .filter(c => c.kind === 'color' && c.turns >= 2)
     .map(c => ({ ...c, game: game.draftGameNumber, sources: game.deck?.mana?.sources }))).sort((a, b) => b.turns - a.turns)[0];
@@ -1678,7 +1809,7 @@ function eventTakeaway(games) {
 function eventWrapUpVerdict(group) {
   if (!group || (!group.trophy && !group.eliminated)) return null;
   const games = (group.games || []).filter(game => game.postGame);
-  const evidence = games.filter(game => !game.earlyConcession);
+  const evidence = games.filter(game => !game.earlyConcession && !limitedResult(game));
   const recovery = repeatedCard(evidence, g => (g.links || []).filter(l => l.kind === 'landReturn').map(l => l.source));
   const mvp = repeatedCard(evidence, g => g.postGame.contributions?.mvp);
   const summary = [];
@@ -1690,6 +1821,19 @@ function eventWrapUpVerdict(group) {
     const issue = new Set(issues).size > 1 ? 'Flood or mana shortage' : issues.includes('flooded') ? 'Flood' : 'Mana shortage';
     summary.push(`${issue} showed up in ${issues.length} of ${losses.length} reviewed losses.`);
   }
+  const land = repeatedCard(evidence, g => (g.links || []).filter(l => l.kind === 'landScry').map(l => l.source));
+  if (land) {
+    const events = evidence.flatMap(g => g.links || []).filter(l => l.source?.name === land.name);
+    const scrys = events.filter(l => l.kind === 'landScry');
+    const kept = scrys.filter(l => l.top).length;
+    const draws = events.filter(l => l.kind === 'scryDraw').length;
+    const payments = events.filter(l => l.kind === 'utilityMana');
+    const colorless = payments.filter(l => l.color === 12).length;
+    summary.push(`You scried ${scrys.length} times with ${land.name}, kept ${kept} on top and drew ${draws} of those next.` +
+      (payments.length ? ` It supplied ${colorless === payments.length ? colorless + ' colorless' : payments.length} mana.` : ''));
+  }
+  const timeouts = games.filter(timeout).length;
+  if (timeouts) summary.push(`${timeouts} timeout${timeouts === 1 ? '' : 's'} counted toward the record only.`);
   const manual = (group.manualWins || 0) + (group.manualLosses || 0);
   if (manual) summary.push(`${manual} game${manual === 1 ? ' was' : 's were'} recorded manually and carried no game evidence.`);
   const names = new Set(games.map(g => g.deck?.name).filter(Boolean));
@@ -1711,7 +1855,7 @@ function eventWrapUpVerdict(group) {
 // Deck evidence resets when the list changes. Elimination risk follows
 // the whole event, including losses entered under Played Elsewhere.
 function pickTwoVerdict(verdict, event, review, series, gameVerdict) {
-  if (event?.format !== 'pick-two' || review.status !== 'complete') return verdict;
+  if (timeout(review) || event?.format !== 'pick-two' || review.status !== 'complete') return verdict;
   if (event.trophy || event.eliminated) {
     // The companion adds the full wrap-up to the final game. Earlier
     // games should not invite another test with a finished deck either.
@@ -1746,21 +1890,35 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
   const turningPoint = turningPointAnalysis(review);
   const buildDeviation = buildDeviationAnalysis(review.deck);
   const series = reviewSeriesAnalysis(review, relatedReviews, seventeenLands);
-  const lesson = review.status === 'complete' && review.won === false && !turningPoint.detected
+  const lesson = !timeout(review) && review.status === 'complete' && review.won === false && !turningPoint.detected
     ? combatBlocks(review, inferredLocalSeatId(review)).find(play => play.title) : null;
   const gameVerdict = lesson ? {
     combatLesson: true, label: 'FIRST STRIKE', tone: 'caution', title: 'Turn ' + lesson.turn + ' · ' + lesson.title,
     summary: lesson.text,
     action: gameShape.tier === 'recovery' ? gameShape.detail : 'The second damage step requires the creature to survive the first.'
   } : verdictAnalysis(review, { variance, drawQuality, contributions, gameShape });
-  const baseVerdict = !lesson && series?.verdict ? { ...series.verdict } : {
+  const useSeries = !lesson && !limitedResult(review) && !variance.you.colorShortage &&
+    turningPoint.kind !== 'attack-risk' && series?.verdict;
+  const baseVerdict = useSeries ? { ...series.verdict } : {
     ...gameVerdict,
     scope: 'game'
   };
-  if (!lesson && series?.verdict && gameShape.tier === 'one-sided') {
+  if (useSeries && gameShape.tier === 'one-sided') {
     baseVerdict.summary = gameShape.detail + ' ' + baseVerdict.summary;
   }
-  const verdict = applyDeviationToVerdict(celebrateBlowout(review, dominance, baseVerdict, series), review, buildDeviation, contributions);
+  const verdict = applyDeviationToVerdict(limitedResult(review) ? baseVerdict :
+    celebrateBlowout(review, dominance, baseVerdict, series), review, buildDeviation, contributions);
+  const highlights = reviewHighlights(review, inferredLocalSeatId(review), turningPoint, defense);
+  // A finished event has no next game. Individual replays retain their
+  // specific evidence while the final review carries the event recap.
+  if ((event?.eliminated || event?.trophy) && event.format !== 'pick-two' && !timeout(review)) {
+    const ending = !turningPoint.detected && !limitedResult(review) && highlights.find(h => h.concession || h.borrowed);
+    const specific = turningPoint.detected ? turningPoint : gameVerdict;
+    Object.assign(verdict, { scope: 'game', tone: gameVerdict.tone,
+      label: specific.label === 'RUN IT BACK' ? 'GAME COMPLETE' : specific.label,
+      title: specific.title, summary: ending?.text || specific.summary,
+      action: turningPoint.detected || lesson ? specific.action : '' });
+  }
   return {
     ...review,
     postGame: {
@@ -1768,7 +1926,7 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
       drawQuality,
       contributions,
       defense,
-      highlights: reviewHighlights(review, inferredLocalSeatId(review), turningPoint, defense),
+      highlights,
       dominance,
       gameShape,
       turningPoint,
@@ -2031,6 +2189,15 @@ class GameReviewTracker extends EventEmitter {
     record.maxTurn = Math.max(record.maxTurn, Number(state.turn?.number || 0));
     record.result = state.result || record.result;
     if (state.complete && state.finalCombat) record.finalCombat = clone(state.finalCombat);
+    if (state.complete && state.result?.reason === 'Concede' && state.turn?.phase === 'First main') {
+      record.endBoard = {
+        phase: state.turn?.phase, stack: state.stack?.length || 0,
+        creatures: (state.battlefield || []).filter(c => /\bCreature\b/.test(c.typeLine)).map(c => ({
+          instanceId: c.instanceId, controllerSeatId: c.controllerSeatId, power: c.power,
+          tapped: c.tapped, defender: /\bdefender\b|can't attack/i.test(c.rulesText)
+        }))
+      };
+    }
     const localPlayer = state.players?.find((player) => player.seatId === state.localSeatId);
     if (localPlayer?.mulligans !== null && localPlayer?.mulligans !== undefined) record.mulligans = localPlayer.mulligans;
 
@@ -2127,10 +2294,11 @@ class GameReviewTracker extends EventEmitter {
     ];
     for (const card of localCards) record.cardsSeen.set(cardKey(card), clone(card));
 
+    const controlled = card => Number(card.controllerSeatId || card.ownerSeatId) === Number(state.localSeatId);
     const playedNow = [
       ...(state.stack || []).filter((card) => !card.pendingCast && Number(card.ownerSeatId) === Number(state.localSeatId)),
       ...(state.battlefield || []).filter((card) => Number(card.ownerSeatId) === Number(state.localSeatId))
-    ].filter((card) => !isLand(card) && (!card.objectType || card.objectType === 'GameObjectType_Card'));
+    ].filter((card) => controlled(card) && !isLand(card) && (!card.objectType || card.objectType === 'GameObjectType_Card'));
     const battlefieldKeys = new Set((state.battlefield || [])
       .filter((card) => Number(card.ownerSeatId) === Number(state.localSeatId))
       .map(cardKey));
@@ -2159,7 +2327,13 @@ class GameReviewTracker extends EventEmitter {
       // countered inside one log batch and never shows up in a stack snapshot.
       if (event.kind === 'cast') {
         const castSource = event.sourceCard;
-        const isOwnCastCard = castSource
+        if (castSource && !controlled(castSource) && castSource.ownerSeatId === state.localSeatId) {
+          record.links.set('borrowed/' + event.stackId, {
+            kind: 'opponentCast', turn: event.turn, stateId: event.stateId,
+            source: { name: castSource.name, instanceId: event.stackId }, face: event.faceCard?.name
+          });
+        }
+        const isOwnCastCard = castSource && controlled(castSource)
           && Number(castSource.ownerSeatId) === Number(state.localSeatId)
           && !isLand(castSource)
           && (!castSource.objectType || castSource.objectType === 'GameObjectType_Card');
@@ -2226,7 +2400,7 @@ class GameReviewTracker extends EventEmitter {
       ...(state.stack || []),
       ...(state.battlefield || [])
     ]) {
-      if (Number(card.ownerSeatId) === Number(state.localSeatId) || isLand(card)) continue;
+      if (controlled(card) || isLand(card)) continue;
       if (card.objectType && card.objectType !== 'GameObjectType_Card') continue;
       record.opponentPlayedCards.set(cardKey(card), clone(card));
     }
@@ -2270,8 +2444,20 @@ class GameReviewTracker extends EventEmitter {
     const lands = (state.battlefield || []).filter((card) => Number(card.controllerSeatId) === Number(state.localSeatId) && isLand(card));
     const turn = Number(state.turn.number);
     const previous = record.turnObservations.get(turn);
+    const treasures = (state.battlefield || []).filter(c => controlled(c) && !c.tapped &&
+      /\bTreasure\b/.test(c.typeLine) && !/\bCreature\b/.test(c.typeLine)).length;
+    // A spent Treasure may disappear by end of turn. Only excuse cards
+    // that actually shared a snapshot with the required mana.
+    const accessible = previous?.accessible || new Set();
+    if (treasures || lands.some(isManaFilter)) {
+      const available = lands.filter(c => !c.tapped);
+      for (const card of state.hand || []) {
+        if (!castingProblem(card, available, {}, treasures)) accessible.add(cardKey(card));
+      }
+    }
     const observation = {
       turn,
+      accessible,
       hand: clone(state.hand || []),
       lands: clone(lands),
       landCount: lands.length,
@@ -2297,6 +2483,7 @@ class GameReviewTracker extends EventEmitter {
     observations.forEach((observation, index) => {
       const problemsThisTurn = new Set();
       for (const card of observation.hand) {
+        if (observation.accessible.has(cardKey(card))) continue;
         if (hasConditionalCostReduction(card) && observation.lands.length < manaValue(card.manaCost)) {
           conditionalNames.add(card.name);
           continue;
@@ -2396,8 +2583,9 @@ class GameReviewTracker extends EventEmitter {
       links: [...record.links.values()],
       defenses: [...record.defenses.values()],
       finalCombat: record.finalCombat || null,
+      endBoard: record.endBoard,
       observations: facts,
-      suggestion: reviewSuggestion(record, stranded),
+      suggestion: timeout(record) ? null : reviewSuggestion(record, stranded),
       disclaimer: 'One game can identify a hypothesis, not prove a deck change. Pick 42 never treats the win or loss alone as evidence.'
     };
   }

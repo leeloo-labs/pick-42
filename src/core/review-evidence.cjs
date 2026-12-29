@@ -1,5 +1,6 @@
 'use strict';
 
+const { UtilityEvidence } = require('./review-utility.cjs');
 const { OpponentEvidence } = require('./review-opponent.cjs');
 const { ShortfallEvidence } = require('./review-shortfall.cjs');
 
@@ -30,6 +31,7 @@ class ReviewEvidence {
     this.stunPayments = new Map();
     this.shortfalls = new ShortfallEvidence();
     this.opponent = new OpponentEvidence();
+    this.utility = new UtilityEvidence();
   }
 
   // Arena supplies the legal attacker list for each potential blocker.
@@ -55,7 +57,7 @@ class ReviewEvidence {
     };
   }
 
-  capture(update, state, { own, origin, zone, zoneOwner, number, category, parent, card, battlefield, stack }) {
+  capture(update, state, { own, origin, zone, zoneOwner, number, category, parent, card, battlefield, stack, visibleToOwner }) {
     const seat = state.localSeatId;
     const turn = state.turn.number;
     if (!seat || !turn) return;
@@ -117,6 +119,7 @@ class ReviewEvidence {
         kind, turn, source: compact(source), target: compact(target), stateId: update.gameStateId, ...extra
       });
     };
+    this.utility.capture(update, state, { priorIds, card, parent, zone, number, category, record, visibleToOwner });
     this.captureSpellSupport(update, state, { own, parent, card, number, zone, priorIds, record });
     this.captureStunPayments(update, state, { parent, card, number, record });
     this.shortfalls.capture(update, state, { battlefield, priorIds, parent, card, number, category, zone,

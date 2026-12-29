@@ -53,7 +53,7 @@ function untapFinish(review, seat, end) {
 // a missing combat step or a life adjustment cannot establish this finish.
 function winningFinish(review) {
   const unavailable = { detected: false, reason: 'No verified final attack.' };
-  if (review.won !== true || review.status !== 'complete' || /concede/i.test(review.result?.reason || '')) return unavailable;
+  if (review.won !== true || review.status !== 'complete' || /concede|timeout/i.test(review.result?.reason || '')) return unavailable;
   const seat = Number(review.result?.winnerSeatId);
   const [before, end] = (review.gameTrajectory || []).slice(-2);
   if (![1, 2].includes(seat) || !end || end.gameTurn !== review.turns) return unavailable;
@@ -68,7 +68,29 @@ function winningFinish(review) {
   const hits = (review.damageEvents || []).filter(e => e.turn === end.gameTurn && dealtBy(e, seat)
     && hitsPlayer(e, 3 - seat) && /^(First-strike damage|Combat damage|Damage)$/.test(e.step));
   const damage = total(hits);
-  if (!hits.length || start - damage !== end.opponent.life) return unavailable;
+  if (!hits.length) return unavailable;
+  if (start - damage !== end.opponent.life) {
+    // Combat followed by a spell. Confirm the last point from the actual
+    // stack ID and reconcile every point against adjacent life snapshots.
+    const all = (review.damageEvents || []).filter(e => e.turn === end.gameTurn && hitsPlayer(e, 3 - seat));
+    const last = all.at(-1);
+    const cast = (review.links || []).find(l => l.kind === 'cast' && l.turn === end.gameTurn &&
+      l.source.instanceId === last?.sourceCard?.instanceId && l.stateId > hits.at(-1).stateId && l.stateId < last.stateId);
+    if (!cast || last.combatDamage !== false || !dealtBy(last, seat) || all.length !== hits.length + 1 ||
+        !hits.every(h => h.combatDamage && h.stateId < last.stateId) || damage >= start ||
+        start - damage - last.amount !== end.opponent.life) return unavailable;
+    const boost = review.links.find(l => l.kind === 'boostHit' && l.turn === end.gameTurn &&
+      hits.some(h => h.sourceCard.instanceId === l.target.instanceId && h.stateId === l.stateId && h.amount === l.amount));
+    const setup = boost ? `${boost.source.name} gave ${boost.target.name} +${boost.bonus} power. ` : '';
+    const combat = hits.length === 1 ? hits[0].sourceCard.name + ' dealt ' + damage + ' combat damage' : 'Combat dealt ' + damage;
+    const spell = cast.face || cast.source.name;
+    return { detected: true, label: 'COMBAT AND SPELL', turn: end.gameTurn, damage: total(all), start, life,
+      title: `${damage} combat damage and ${last.amount} from ${spell} against ${start} life`,
+      confidence: 'COMBAT AND SPELL DAMAGE RECORDED',
+      summary: setup + combat + ', leaving your opponent at ' + (start - damage) + ' life.',
+      action: spell + ' dealt the final ' + (last.amount === 1 ? 'point.' : last.amount + ' damage.'),
+      boostId: boost?.source.instanceId };
+  }
   const sources = new Map();
   for (const hit of hits) {
     const name = hit.tokenCreator ? hit.tokenCreator.name + '’s ' + hit.sourceCard.name : hit.sourceCard.name;
@@ -523,6 +545,59 @@ function pressurePlays(review, seat, add, moments) {
   moment.beforeConcession = true;
 }
 
+function utilityPlays(links, finish, add) {
+  const borrowed = new Map();
+  for (const link of links) {
+    const { kind, source, target, turn } = link;
+    if (kind === 'opponentCast') {
+      if (!borrowed.has(turn)) borrowed.set(turn, []);
+      borrowed.get(turn).push(link.face || source.name);
+    }
+    if (kind === 'landScry') {
+      const draw = links.find(l => l.kind === 'scryDraw' && l.source.instanceId === source.instanceId &&
+        l.libraryId === target.instanceId && l.stateId > link.stateId);
+      const choice = link.top ? 'kept ' + target.name + ' on top' : 'put ' + target.name + ' on the bottom';
+      add(turn, 'You scried with ' + source.name + ' and ' + choice + '.' +
+        (draw ? ' You drew it on turn ' + draw.turn + '.' : ''));
+    }
+    if (kind === 'deathCounters') {
+      const deaths = link.deaths.map(c => {
+        const name = c.name === 'Rat' ? 'a Rat' : c.name;
+        return c.sacrifice ? 'you sacrificed ' + name : name + ' died';
+      });
+      add(turn, 'After ' + join(deaths) + ', ' + source.name + ' entered as a ' + link.power + '/' + link.toughness +
+        ' with ' + deaths.length + ' +1/+1 counter' + (deaths.length === 1 ? '.' : 's.'));
+    }
+    if (kind === 'sacrifice') {
+      const draw = links.find(l => l.kind === 'draw' && l.turn === turn && l.source.instanceId === source.instanceId &&
+        l.stateId > link.stateId && l.activationId === link.activationId);
+      const token = links.find(l => l.kind === 'token' && l.target.instanceId === target.instanceId);
+      if (draw) add(turn, 'You sacrificed ' + (token ? 'the ' + target.name + ' from ' + token.source.name : target.name) +
+        ' to ' + source.name + ' and drew ' + draw.target.name + '.').sacrifice = true;
+    }
+    if (kind === 'treasureMana') {
+      const cast = links.find(l => l.kind === 'cast' && l.source.instanceId === target.instanceId && l.turn === turn);
+      const creator = links.find(l => l.kind === 'token' && l.target.instanceId === source.instanceId);
+      if (!cast || !creator) continue;
+      const drew = links.some(l => l.kind === 'draw' && l.source.instanceId === creator.source.instanceId &&
+        l.target.instanceId === cast.handId && l.stateId === creator.stateId);
+      add(turn, drew ? creator.source.name + ' drew ' + target.name + ' and its Treasure helped cast it.' :
+        'A Treasure from ' + creator.source.name + ' helped cast ' + target.name + '.').treasure = true;
+    }
+    if (kind === 'deathtouch') {
+      add(turn, source.name + ' gave your ' + target.name + ' deathtouch. It dealt ' + link.amount +
+        ' damage to ' + link.victim.name + ', which died from deathtouch.');
+    }
+    if (kind === 'boostHit' && finish?.boostId !== source.instanceId) {
+      add(turn, source.name + ' gave ' + target.name + ' +' + link.bonus + ' power. It dealt ' +
+        link.amount + ' combat damage to your opponent.');
+    }
+  }
+  for (const [turn, spells] of borrowed) {
+    add(turn, 'Your opponent cast ' + join(spells) + ' from your cards.').borrowed = true;
+  }
+}
+
 function reviewHighlights(review, seat, finish = winningFinish(review), defense = null) {
   if (!seat || review.status !== 'complete') return [];
   const links = review.links || [];
@@ -535,6 +610,7 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
     if (graveCastId) graveCasts.set(graveCastId, moment);
     return moment;
   };
+  utilityPlays(links, finish, add);
   opponentPlays(links, add);
   const casts = links.filter(l => l.kind === 'cast');
   for (const link of links) {
@@ -564,7 +640,9 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
         const creator = links.find(l => l.kind === 'token' && l.target.instanceId === c.instanceId && l.turn === turn);
         return creator ? 'the ' + c.name + ' from ' + creator.source.name : c.name;
       });
-      add(turn, join(entries) + ' enabled Celebration. ' + target.name + ' became a ' + link.power + '/' + link.toughness + '.');
+      const pair = entries[0] === entries[1] && entries[0].startsWith('the Rat from ')
+        ? entries[0].replace('the Rat', 'Both Rats') : join(entries);
+      add(turn, pair + ' enabled Celebration. ' + target.name + ' became a ' + link.power + '/' + link.toughness + '.');
     }
     if (kind === 'cast' && link.face) {
       const later = casts.find(c => !c.face && c.source.stableId === source.stableId && c.turn >= turn);
@@ -631,6 +709,14 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
   if (recovery) add(recovery.turn, recovery.text).recovery = true;
   const ending = combatConcession(review);
   if (ending) add(review.turns, ending);
+  else if (review.result?.reason === 'Concede' && review.won && !review.finalCombat && !moments.some(h => h.attackDamage)) {
+    const end = review.gameTrajectory?.at(-1);
+    if (end?.gameTurn === review.turns && end.you?.life > 0 && end.opponent?.life > 0) {
+      const board = end.opponent.creatures === 0 && end.you.power > 0 ?
+        ' You had ' + end.you.power + ' power and they had no creatures.' : '';
+      add(review.turns, 'Your opponent conceded at ' + end.opponent.life + ' life.' + board).concession = true;
+    }
+  }
   return moments.sort((a, b) => a.turn - b.turn);
 }
 
