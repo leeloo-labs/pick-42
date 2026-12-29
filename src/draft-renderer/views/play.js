@@ -328,7 +328,7 @@ function renderReview() {
   variancePill.textContent = String(variance.level || 'LOW').toUpperCase();
   setText('review-you-variance', varianceLabel(variance.you));
   setText('review-you-variance-detail', variance.you?.detail || 'No reliable mana record yet.');
-  setText('review-opponent-variance', varianceLabel(variance.opponent));
+  setText('review-opponent-variance', variance.opponent?.development ? 'SLOW START' : varianceLabel(variance.opponent));
   setText('review-opponent-variance-detail', variance.opponent?.detail || 'No reliable opponent mana record yet.');
 
   const drawQuality = analysis.drawQuality || {};

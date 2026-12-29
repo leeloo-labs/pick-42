@@ -563,7 +563,7 @@ class ArenaLogParser extends EventEmitter {
     }
     this.#recoverSpellTokens(update, annotations, own, link);
     this.reviewEvidence.capture(update, this.state, {
-      own, origin,
+      own, origin, zoneOwner: id => this.zones.get(id)?.ownerSeatId,
       zone: id => this.zones.get(id)?.type,
       number: (a, key) => this.#annotationNumber(a, [key]),
       category: a => this.#annotationString(a, ['category']),

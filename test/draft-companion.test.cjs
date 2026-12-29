@@ -481,7 +481,7 @@ test('the historical refresh rebuilds matching games together and preserves inco
   companion.completeLogScan({ snapshot: true });
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0].reviews.map(r => [r.matchId, r.captureVersion]), [
-    ['last', 15], ['first', 15], ['partial', 8], ['other', 8]
+    ['last', 16], ['first', 16], ['partial', 8], ['other', 8]
   ]);
   assert.deepEqual(writes[0].reviews.map(r => r.completedAt), original.map(r => r.completedAt));
   assert.equal(companion.viewModel().review.armed, false);

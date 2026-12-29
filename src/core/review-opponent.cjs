@@ -10,18 +10,38 @@ class OpponentEvidence {
     this.returned = new Map();
     this.exiles = new Map();
     this.drains = new Map();
+    this.pendingDamage = new Map();
+    this.blinks = new Map();
   }
 
-  capture(update, state, { number, parent, card, zone, category, priorIds, resolvedTargets, deaths, record }) {
+  capture(update, state, { number, parent, card, zone, zoneOwner, category, priorIds, resolvedTargets, deaths, record }) {
     const seat = state.localSeatId;
     const turn = state.turn.number;
     const enemy = 3 - seat;
     const annotations = update.annotations || [];
-    if (update.update === 'GameStateUpdate_Undo') this.drains.clear();
+    if (update.update === 'GameStateUpdate_Undo' || update.type === 'GameStateType_Full') {
+      this.drains.clear();
+      this.pendingDamage.clear();
+      this.blinks.clear();
+    }
     const field = id => state.battlefield.find(c => c.instanceId === id);
     const opposing = id => state.stack.find(c => c.instanceId === id && c.controllerSeatId === enemy &&
       c.objectType === 'GameObjectType_Card');
     const resolved = id => annotations.some(a => has(a, 'ResolutionComplete') && a.affectorId === id);
+    // Draw counts come from public zone transitions. Never inspect the
+    // new object in hand. A named opponent spell must still be on the stack.
+    const draws = new Map();
+    for (const a of annotations) {
+      const spell = opposing(a.affectorId);
+      if (!spell || !has(a, 'ZoneTransfer') || category(a) !== 'Draw' ||
+          zone(number(a, 'zone_src')) !== 'ZoneType_Library' || zone(number(a, 'zone_dest')) !== 'ZoneType_Hand' ||
+          zoneOwner?.(number(a, 'zone_dest')) !== enemy || !/^Draw (?:two|three|four|five|six|seven) cards?\b/i.test(spell.rulesText)) continue;
+      if (!draws.has(spell)) draws.set(spell, new Set());
+      for (const id of a.affectedIds || []) draws.get(spell).add(id);
+    }
+    for (const [spell, ids] of draws) {
+      if (ids.size >= 2 && resolved(spell.instanceId)) record('opposingDraw', spell, spell, { amount: ids.size });
+    }
     for (const a of annotations) {
       const from = Number(a.affectorId);
       if (a.affectedIds?.length !== 1) continue;
@@ -51,18 +71,47 @@ class OpponentEvidence {
           record('lifeLoss', source, source, { activationId: from, amount: -number(a, 'life') });
         }
       }
+      // Bargain, scry and similar choices can split damage and the
+      // resulting state-based action across multiple Arena updates.
+      if (has(a, 'DamageDealt') && opposing(from) && victim?.controllerSeatId === seat &&
+          number(a, 'damage') > 0 && resolvedTargets(from).includes(id) && /Creature/.test(victim.typeLine)) {
+        this.pendingDamage.set(id, { spell: opposing(from), victim, turn, amount: number(a, 'damage') });
+      }
       if (!has(a, 'ZoneTransfer')) continue;
       const old = priorIds.get(id);
       const before = field(old);
       const src = zone(number(a, 'zone_src'));
       const dest = zone(number(a, 'zone_dest'));
       const move = category(a);
+      const hit = this.pendingDamage.get(old);
+      if (hit && hit.turn === turn && move === 'SBA_Damage' && src === 'ZoneType_Battlefield' &&
+          dest === 'ZoneType_Exile' && resolved(hit.spell.instanceId)) {
+        record('removal', hit.spell, hit.victim, { move: 'DamageExile', amount: hit.amount });
+      }
+      // An opposing ability and the blink must target the exact same
+      // object. Require the delayed return to point back to this spell.
+      if (move === 'Exile' && src === 'ZoneType_Battlefield' && dest === 'ZoneType_Exile' &&
+          before?.controllerSeatId === seat && before.ownerSeatId === seat && resolved(from) && resolvedTargets(from).includes(old)) {
+        const spell = state.stack.find(c => c.instanceId === from && c.controllerSeatId === seat);
+        const ability = state.stack.find(c => c.controllerSeatId === enemy && resolvedTargets(c.instanceId).includes(old));
+        const threat = ability && field(parent(ability.instanceId));
+        if (spell && threat?.controllerSeatId === enemy && /\bexile target\b/i.test(threat.rulesText)) {
+          this.blinks.set(id, { turn, spell, threat, before });
+        }
+      }
+      const blink = this.blinks.get(old);
+      if (blink && blink.turn === turn && parent(from) === blink.spell.instanceId && resolved(from) &&
+          move === 'Return' && src === 'ZoneType_Exile' && dest === 'ZoneType_Battlefield' &&
+          card(id)?.controllerSeatId === seat && card(id).name === blink.before.name) {
+        record('blinkReturn', blink.spell, card(id), { threat: { name: blink.threat.name, instanceId: blink.threat.instanceId } });
+        this.blinks.delete(old);
+      }
       if (move === 'CastSpell' && src === 'ZoneType_Hand' && dest === 'ZoneType_Stack') {
         const returned = this.returned.get(old);
         this.returned.delete(old);
         const cast = card(id);
         if (returned && cast?.controllerSeatId === enemy && cast.name === returned.name && zone(cast.zoneId) === 'ZoneType_Stack') {
-          record('sagaRecast', returned, cast);
+          record(saga(returned) ? 'sagaRecast' : 'permanentRecast', returned, cast);
         }
       }
       if (permanent?.controllerSeatId !== enemy) continue;
@@ -72,10 +121,10 @@ class OpponentEvidence {
           record('sagaExile', permanent, before, { exileId: id });
           this.exiles.set(id, { sagaId: permanent.instanceId, name: before.name });
         }
-        if (move === 'Return' && dest === 'ZoneType_Hand' && saga(before) && before.controllerSeatId === enemy &&
+        if (move === 'Return' && dest === 'ZoneType_Hand' && before?.controllerSeatId === enemy &&
             before.ownerSeatId === enemy && permanent.instanceId !== old) {
-          record('sagaBounce', permanent, before, { returnsExiled: /return the exiled card/i.test(before.rulesText) });
-          this.returned.set(id, { instanceId: old, name: before.name });
+          record(saga(before) ? 'sagaBounce' : 'permanentBounce', permanent, before, { returnsExiled: /return the exiled card/i.test(before.rulesText) });
+          this.returned.set(id, { instanceId: old, name: before.name, typeLine: before.typeLine });
         }
       }
       const exiled = this.exiles.get(old);
@@ -87,6 +136,10 @@ class OpponentEvidence {
       }
     }
 
+    for (const [id, hit] of this.pendingDamage) {
+      if (hit.turn !== turn || resolved(hit.spell.instanceId) || !field(id)) this.pendingDamage.delete(id);
+    }
+    for (const [id, blink] of this.blinks) if (blink.turn !== turn) this.blinks.delete(id);
     for (const p of update.persistentAnnotations || []) {
       if (p.affectedIds?.length !== 1) continue;
       const from = Number(p.affectorId);

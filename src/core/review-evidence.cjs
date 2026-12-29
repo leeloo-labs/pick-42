@@ -55,7 +55,7 @@ class ReviewEvidence {
     };
   }
 
-  capture(update, state, { own, origin, zone, number, category, parent, card, battlefield, stack }) {
+  capture(update, state, { own, origin, zone, zoneOwner, number, category, parent, card, battlefield, stack }) {
     const seat = state.localSeatId;
     const turn = state.turn.number;
     if (!seat || !turn) return;
@@ -278,7 +278,32 @@ class ReviewEvidence {
 
     for (const id of update.diffDeletedPersistentAnnotationIds || []) this.attachments.delete(id);
 
-    this.opponent.capture(update, state, { number, parent, card, zone, category, priorIds, resolvedTargets, deaths, record });
+    // Two verified entries and the same permanent's self-applied
+    // Celebration ability are stronger evidence than an incidental buff.
+    if (this.entryTurn !== turn || update.type === 'GameStateType_Full' || update.update === 'GameStateUpdate_Undo') {
+      this.entryTurn = turn;
+      this.entries = new Map();
+    }
+    for (const obj of update.gameObjects || []) {
+      const c = card(obj.instanceId);
+      if (c?.controllerSeatId !== seat || !named(c) || !c.typeLine || /\bLand\b/.test(c.typeLine) ||
+          zone(c.zoneId) !== 'ZoneType_Battlefield' || state.battlefield.some(b => b.instanceId === c.instanceId)) continue;
+      if (annotations.some(a => a.affectedIds?.includes(c.instanceId) && (has(a, 'TokenCreated') ||
+          (has(a, 'ZoneTransfer') && zone(number(a, 'zone_dest')) === 'ZoneType_Battlefield')))) {
+        this.entries.set(c.instanceId, compact(c));
+      }
+    }
+    for (const a of update.persistentAnnotations || []) {
+      if (!has(a, 'AddAbility') || !a.affectedIds?.includes(a.affectorId) || this.entries.size !== 2) continue;
+      const before = state.battlefield.find(c => c.instanceId === a.affectorId && c.controllerSeatId === seat);
+      const after = card(a.affectorId);
+      if (before && /\bCelebration\b.*two or more nonland permanents entered/i.test(before.rulesText) &&
+          after?.power > before.power && after.controllerSeatId === seat) {
+        const [first, second] = this.entries.values();
+        record('celebration', first, after, { second, power: after.power, toughness: after.toughness });
+      }
+    }
+    this.opponent.capture(update, state, { number, parent, card, zone, zoneOwner, category, priorIds, resolvedTargets, deaths, record });
 
     // Both public creatures must exchange damage and die in this combat
     // update. A block or a trip to the graveyard alone isn't a trade.

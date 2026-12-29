@@ -113,6 +113,10 @@ function lateRecovery(review, seat) {
 function opponentPlays(links, add) {
   for (const link of links) {
     const { kind, source, target, turn } = link;
+    if (kind === 'permanentRecast') {
+      const bounce = links.find(l => l.kind === 'permanentBounce' && l.target.instanceId === source.instanceId && l.stateId < link.stateId);
+      if (bounce) add(turn, 'Your opponent recast ' + target.name + ' after ' + bounce.source.name + ' returned it to hand on turn ' + bounce.turn + '.');
+    }
     if (kind === 'sagaExile') {
       const replay = links.find(l => l.kind === 'sagaRecast' && l.target.instanceId === source.instanceId && l.stateId < link.stateId);
       add(turn, replay ? 'Your opponent recast ' + source.name + ' and exiled your ' + target.name + '.' :

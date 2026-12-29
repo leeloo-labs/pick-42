@@ -276,6 +276,8 @@ function defensivePlays(links, damage, add) {
       const effect = group[0];
       add(turn, spell + ' gave ' + target.name + ' ' + toughnessLoss(effect) + '. Its toughness fell from ' +
         effect.before + ' to ' + (effect.before + effect.toughness) + ' and it died.');
+    } else if (move === 'DamageExile') {
+      add(turn, spell + ' dealt ' + total(group) + ' damage to your ' + target.name + ', which went into exile.');
     } else if (move === 'Damage') {
       const dealers = group.map(l => l.dealer?.name).filter(Boolean);
       const agent = dealers.length ? 'As your opponent’s ' + source.name + ' resolved, ' + join(dealers) : spell;
@@ -471,6 +473,56 @@ function heldTokenFinish(review, seat, group, hits, add) {
   return true;
 }
 
+// A concession is not a lethal hit. Reconcile the last attack with
+// adjacent life totals and keep repeated connections copy-specific.
+function pressurePlays(review, seat, add, moments) {
+  const turns = review.gameTrajectory || [];
+  const hits = (review.damageEvents || []).filter(h => dealtBy(h, seat) && hitsPlayer(h, 3 - seat) &&
+    h.combatDamage === true && h.combatWindow != null && h.sourceCard?.instanceId);
+  const streaks = new Map();
+  for (const point of turns) {
+    if (point.activeSeatId !== seat) continue;
+    const groups = new Map();
+    for (const h of hits.filter(h => h.turn === point.gameTurn)) {
+      const id = h.sourceCard.instanceId;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(h);
+    }
+    for (const [id, group] of groups) {
+      const previous = streaks.get(id);
+      const streak = previous?.turn === point.gameTurn - 2 ? previous : { amounts: [], name: group[0].sourceCard.name };
+      streak.amounts.push(total(group));
+      streak.turn = point.gameTurn;
+      streaks.set(id, streak);
+      if (streak.amounts.length === 3) {
+        add(streak.turn, streak.name + ' connected for ' + join(streak.amounts) + ' on three consecutive attacks.');
+      }
+    }
+  }
+  if (!review.won || review.result?.reason !== 'Concede' || review.finalCombat?.attackers?.length) return;
+  const last = turns.at(-1);
+  if (!last || last.gameTurn !== review.turns) return;
+  const point = last.activeSeatId === seat ? last : turns.at(-2);
+  if (!point || point.activeSeatId !== seat || last.gameTurn - point.gameTurn > 1) return;
+  const before = turns.find(t => t.gameTurn === point.gameTurn - 1);
+  const attack = hits.filter(h => h.turn === point.gameTurn);
+  // A verified token finish already explains this attack. Suppress
+  // anonymous token groups, including tokens left after an undone cast.
+  if (moments.some(m => m.turn === point.gameTurn && m.attackDamage) ||
+      attack.some(h => h.sourceCard.objectType === 'GameObjectType_Token' && !h.tokenCreator)) return;
+  const amount = total(attack);
+  const life = point.opponent?.life;
+  if (!before || amount < 6 || new Set(attack.map(h => h.combatWindow)).size !== 1 ||
+      !(life > 0) || before.opponent?.life - amount !== life || last.opponent?.life !== life) return;
+  const sources = new Map();
+  for (const h of attack) sources.set(h.sourceCard.name, (sources.get(h.sourceCard.name) || 0) + h.amount);
+  const split = join([...sources].map(([name, value]) => name + ' (' + value + ')'));
+  const moment = add(point.gameTurn, split + ' took your opponent from ' + before.opponent.life + ' to ' + life +
+    ' life. They conceded ' + (point === last ? 'later that turn.' : 'on the next turn.'));
+  moment.attackDamage = amount;
+  moment.beforeConcession = true;
+}
+
 function reviewHighlights(review, seat, finish = winningFinish(review), defense = null) {
   if (!seat || review.status !== 'complete') return [];
   const links = review.links || [];
@@ -501,8 +553,29 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
       const prior = casts.some(c => c.turn < turn && c.source.stableId === 'i:' + target.stableId);
       add(turn, source.name + ' returned ' + target.name + ' to hand. You cast it ' + (prior ? 'again ' : '') + 'that turn.');
     }
+    if (kind === 'blinkReturn') {
+      const created = links.find(l => l.kind === 'token' && l.source.instanceId === target.instanceId &&
+        l.turn === turn && l.stateId > link.stateId);
+      add(turn, source.name + ' exiled ' + target.name + ' in response to ' + link.threat.name +
+        '. ' + target.name + ' returned' + (created ? ' and created a ' + created.target.name + ' token.' : '.'));
+    }
+    if (kind === 'celebration') {
+      const entries = [source, link.second].map(c => {
+        const creator = links.find(l => l.kind === 'token' && l.target.instanceId === c.instanceId && l.turn === turn);
+        return creator ? 'the ' + c.name + ' from ' + creator.source.name : c.name;
+      });
+      add(turn, join(entries) + ' enabled Celebration. ' + target.name + ' became a ' + link.power + '/' + link.toughness + '.');
+    }
     if (kind === 'cast' && link.face) {
       const later = casts.find(c => !c.face && c.source.stableId === source.stableId && c.turn >= turn);
+      const blink = links.find(l => l.kind === 'blinkReturn' && l.source.instanceId === source.instanceId);
+      if (blink) {
+        if (later) add(later.turn, 'You cast ' + source.name + ' after its Adventure.');
+        continue;
+      }
+      if (!later && links.some(l => l.kind === 'celebration' && l.turn === turn &&
+          links.some(t => t.kind === 'token' && t.source.instanceId === source.instanceId &&
+            [l.source.instanceId, l.second.instanceId].includes(t.target.instanceId)))) continue;
       add(turn, 'You cast ' + link.face + (later ? ', then cast ' + source.name + ' on turn ' + later.turn : ' from ' + source.name) + '.');
     }
   }
@@ -551,6 +624,7 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
       ' created ' + ids.size + ' ' + target.name + ' token' + (ids.size === 1 ? '' : 's') +
       ' that dealt ' + total(hits) + ' damage to your opponent.');
   }
+  pressurePlays(review, seat, add, moments);
   const biggest = largestHit(review, seat);
   if (biggest && biggest.turn !== defense?.turn) add(biggest.turn, biggest.text).incomingDamage = biggest.amount;
   const recovery = lateRecovery(review, seat);

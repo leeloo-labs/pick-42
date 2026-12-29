@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 15);
+  assert.equal(review.captureVersion, 16);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -2044,4 +2044,83 @@ test('noncombat life loss requires a resolving public source and excludes damage
 test('a pump after blocks also explains the split during regular damage', () => {
   const pg = combatReplay(s => { s[2].turnInfo.step = 'Step_CombatDamage'; });
   assert.match(pg.highlights.find(p => p.turn === 3).text, /Boost.*4 to Blocker and 1 to you in combat/);
+});
+
+test('Celebration needs two same-turn entries and a matching public change, draw counts respect the receiving seat', () => {
+  const run = edit => supportReplay(edit, require('../fixtures/review-development.cjs')).links;
+  const links = run();
+  assert.equal(links.find(l => l.kind === 'opposingDraw')?.amount, 2);
+  assert.equal(links.find(l => l.kind === 'celebration')?.second.name, 'Treasure');
+  assert.ok(!run(s => { s[0].zones.find(z => z.zoneId === 17).ownerSeatId = 1; }).some(l => l.kind === 'opposingDraw'));
+  for (const edit of [
+    s => { s[3].persistentAnnotations = []; },
+    s => { s[3].turnInfo = { turnNumber: 7, activePlayer: 2 }; },
+    s => { s[3].gameObjects[1].controllerSeatId = 2; }
+  ]) assert.ok(!run(edit).some(l => l.kind === 'celebration'));
+});
+
+test('a blink response and split damage exile require exact object and effect lineage', () => {
+  const run = edit => supportReplay(edit, require('../fixtures/review-development.cjs')).postGame.highlights.map(h => h.text).join(' ');
+  assert.match(run(), /Flicker exiled Engine in response to Prison.*Torch dealt 3 damage to your Engine, which went into exile/);
+  assert.doesNotMatch(run(s => { s[4].persistentAnnotations[0].affectedIds = [20]; }), /Flicker/);
+  assert.doesNotMatch(run(s => { s[6].gameObjects[0].parentId = 99; }), /Flicker/);
+  assert.doesNotMatch(run(s => { s[10].annotations[0].affectorId = 88; }), /Torch/);
+  assert.doesNotMatch(run(s => { s[9].annotations[0].affectedIds = [20]; }), /Torch/);
+});
+
+function concessionPressure() {
+  const gameTrajectory = Array.from({ length: 10 }, (_, i) => ({
+    gameTurn: i + 1, activeSeatId: i % 2 + 1,
+    you: { life: 20, power: i < 4 ? 0 : i < 6 ? 3 : 7, creatures: i < 4 ? 0 : i < 6 ? 1 : 2, nonlands: i < 4 ? 0 : 3 },
+    opponent: { life: i < 4 ? 20 : i < 6 ? 17 : i < 8 ? 14 : 6, power: i < 7 ? 0 : 2, creatures: +(i >= 7), peakCreatures: +(i >= 7), nonlands: +(i >= 7) }
+  }));
+  const hit = (turn, amount, instanceId) => ({ turn, amount, combatDamage: true, combatWindow: turn,
+    sourceCard: { controllerSeatId: 1, name: 'Attacker ' + instanceId, instanceId }, affectedIds: [2] });
+  return { status: 'complete', turns: 10, won: true, result: { winnerSeatId: 1, reason: 'Concede' }, gameTrajectory,
+    deck: { total: 40, cards: [], lands: [] }, links: [{ kind: 'opposingDraw', turn: 7, source: { name: 'Study' }, amount: 2 }],
+    damageEvents: [hit(5, 3, 20), hit(7, 3, 20), hit(9, 4, 20), hit(9, 4, 21)],
+    playerMana: { opponent: { timeline: [1, 2, 3, 4, 5].map(n => ({ gameTurn: 2 * n, playerTurn: n, lands: n,
+      sameBasic: n <= 3 ? 'Mountain' : null, basicNames: n <= 3 ? ['Mountain'] : ['Mountain', 'Island'] })) } } };
+}
+
+test('short concession credits the last attack and repeated connections without claiming lethal or a hidden draw', () => {
+  const game = concessionPressure();
+  const analyze = () => analyzePostGameReview(game).postGame;
+  const p = analyze();
+  assert.equal(p.gameShape.tier, 'blowout');
+  assert.equal(p.dominance.trackedTurns, 6);
+  assert.equal(p.highlights.find(h => h.beforeConcession)?.attackDamage, 8);
+  assert.match(p.highlights[0].text, /3, 3 and 4/);
+  assert.equal(p.turningPoint.detected, false);
+  assert.match(p.variance.opponent.detail, /Mountains.*Study.*2 cards.*turn 8/);
+  assert.doesNotMatch(p.variance.opponent.detail, /bad draw|stranded|in hand/i);
+  game.damageEvents[1].sourceCard.instanceId = 30;
+  assert.ok(!analyze().highlights.some(h => h.text.includes('3, 3 and 4')));
+  game.damageEvents[3].combatWindow = 11;
+  assert.ok(!analyze().highlights.some(h => h.beforeConcession));
+  game.damageEvents[3].combatWindow = 9;
+  game.gameTrajectory[7].opponent.life = 15;
+  assert.ok(!analyze().highlights.some(h => h.beforeConcession));
+  game.gameTrajectory[2].opponent.peakCreatures = 1;
+  assert.ok(!analyze().variance.opponent.development);
+  game.gameTrajectory[2].opponent.power = 6;
+  assert.notEqual(analyze().gameShape.tier, 'blowout');
+});
+
+test('four missed land drops survive a late fourth land and do not turn an unaffordable card into an LVP', () => {
+  const timeline = [1,2,3,3,3,3,3,4].map((lands, i) => ({ lands, playerTurn: i + 1, gameTurn: 2 * i + 1 }));
+  const game = { status: 'complete', won: false, turns: 15, result: { winnerSeatId: 2, reason: 'Concede' },
+    deck: { total: 40, cards: [], lands: [{ quantity: 17 }] }, drawnCards: [{ name: 'Court' }],
+    stranded: [{ name: 'Court', turns: 4, manaValue: 5, kind: 'curve' }],
+    playerMana: { you: { timeline, sample: { complete: true, cards: 14, lands: 4 } } } };
+  const p = analyzePostGameReview(game).postGame;
+  assert.equal(p.variance.you.level, 'HIGH');
+  assert.match(p.variance.summary, /three lands through your turn 7.*fourth land entered on your turn 8/);
+  assert.deepEqual(p.contributions.lvp, []);
+  assert.equal(p.gameVerdict.label, 'MANA SHORTAGE');
+  timeline[5].gameTurn = 13;
+  assert.equal(analyzePostGameReview(game).postGame.variance.you.stall, null);
+  timeline[5].gameTurn = 11;
+  game.playerMana.you.sample.complete = false;
+  assert.equal(analyzePostGameReview(game).postGame.variance.you.stall, null);
 });

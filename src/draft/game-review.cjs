@@ -10,7 +10,7 @@ const { winningFinish, reviewHighlights, stunInvestments, drawnAnswer, answerUnt
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 15;
+const CAPTURE_VERSION = 16;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -297,6 +297,48 @@ function manaSample(record) {
   };
 }
 
+// Only consecutive, fully observed turns count. The last land count
+// alone can hide an early stall when the next land arrived at the end.
+function landStall(timeline, sample) {
+  if (!sample?.complete || timeline.length < 6) return null;
+  const count = timeline[2]?.lands;
+  if (count !== 3 || !timeline.slice(0, 3).every((t, i) => t.lands === i + 1)) return null;
+  let i = 3;
+  while (i < timeline.length && timeline[i].lands === count && !timeline[i].landPlayed) i++;
+  const next = timeline[i];
+  if (i < 6 || (next && next.lands !== 4) || !timeline.slice(0, i + 1).every((t, j) =>
+      t.playerTurn === j + 1 && t.gameTurn === timeline[0].gameTurn + 2 * j && t.gameTurn <= 2 * (j + 1))) return null;
+  if (sample.lands > (next ? 4 : 3) && (!next || next === timeline.at(-1))) return null;
+  const detail = 'You stayed on three lands through your turn ' + i + '.' +
+    (next ? ' Your fourth land entered on your turn ' + next.playerTurn + '.' : '');
+  return { missed: i - 3, detail };
+}
+
+function opponentDevelopment(review, timeline) {
+  if (!review.won || review.status !== 'complete' || timeline.length < 4 || timeline.length > 6 ||
+      !timeline.every((t, i) => t.playerTurn === i + 1 && t.gameTurn === timeline[0].gameTurn + 2 * i &&
+        t.gameTurn <= (i + 1) * 2 && t.lands === i + 1)) return null;
+  const turns = review.gameTrajectory || [];
+  const seat = inferredLocalSeatId(review);
+  if (!seat || turns.length !== review.turns || !turns.every((t, i) =>
+      t.gameTurn === i + 1 && Number.isInteger(t.opponent?.peakCreatures) && t.opponent.peakCreatures <= 1)) return null;
+  const first = turns.find(t => t.opponent.peakCreatures);
+  if (first && first.gameTurn <= timeline[2].gameTurn) return null;
+  const hits = (review.damageEvents || []).filter(h => h.combatDamage && h.amount > 0 &&
+    h.sourceCard?.controllerSeatId === seat && h.affectedIds?.includes(3 - seat));
+  const rounds = new Set(hits.map(h => h.turn)).size;
+  if (rounds < 3 || (review.links || []).some(l => ['removal', 'toLibrary', 'stun', 'sagaExile', 'blinkReturn'].includes(l.kind))) return null;
+  const basic = timeline[2].sameBasic;
+  const delayed = basic && timeline.slice(0, 3).every(t => t.sameBasic === basic) && timeline.some(t => t.basicNames?.some(n => n !== basic));
+  const draw = review.links?.find(l => l.kind === 'opposingDraw' && (!first || l.turn < first.gameTurn));
+  const text = ['Limited early development. Your opponent made their first ' + timeline.length + ' land drops.' +
+    (delayed ? ' Their first three lands were ' + (basic === 'Plains' ? basic : basic + 's') + '.' : '')];
+  if (draw) text.push(draw.source.name + ' drew them ' + draw.amount + ' cards.');
+  text.push(first ? 'Their first creature appeared on turn ' + first.gameTurn + '.' : 'No opposing creature entered play.');
+  text.push('You connected in combat on ' + rounds + ' turns.');
+  return text.join(' ');
+}
+
 function playerVariance(player, review, local) {
   const timeline = player?.timeline || [];
   const final = timeline.at(-1) || { lands: 0, playerTurn: 0, visibleNonlands: 0 };
@@ -308,6 +350,7 @@ function playerVariance(player, review, local) {
   let expectedLands = null;
   let observedLands = null;
 
+  const stall = local && review.status === 'complete' ? landStall(timeline, player?.sample) : null;
   const origins = final.origins || {};
   const ordinaryLands = final.lands - (origins.fromLibrary || 0) - (origins.otherOwner || 0) - (origins.other || 0);
   const sample = player?.sample;
@@ -325,7 +368,10 @@ function playerVariance(player, review, local) {
       delta = observedLands - expectedLands;
     }
     const fourthTurn = timeline.find((turn) => turn.playerTurn === 4);
-    if (lateDraws.length) {
+    if (stall && delta !== null && delta <= -1.75 && stall.missed >= 4) {
+      level = 'HIGH';
+      kind = 'starved';
+    } else if (lateDraws.length) {
       level = lateDraws.length >= 5 || delta >= 3 ? 'HIGH' : 'MODERATE';
       kind = 'flooded';
     } else if ((fourthTurn && fourthTurn.lands <= 2) || (delta !== null && delta <= -3)) {
@@ -374,6 +420,7 @@ function playerVariance(player, review, local) {
     kind,
     finalLands: final.lands,
     turns: final.playerTurn,
+    stall,
     missedLandDrops: missed.map((turn) => turn.playerTurn),
     expectedLands: expectedLands === null ? null : Math.round(expectedLands * 10) / 10,
     observedLands,
@@ -387,7 +434,20 @@ function playerVariance(player, review, local) {
 function varianceAnalysis(review) {
   const you = playerVariance(review.playerMana?.you, review, true);
   const opponent = playerVariance(review.playerMana?.opponent, review, false);
+  const development = opponentDevelopment(review, review.playerMana?.opponent?.timeline || []);
+  if (development) {
+    opponent.development = true;
+    opponent.detail = development;
+  }
   const level = severityValue(you.level) >= severityValue(opponent.level) ? you.level : opponent.level;
+  if (you.stall && you.kind === 'starved') {
+    const treasures = new Set((review.links || []).filter(l => l.kind === 'token' && l.target.name === 'Treasure').map(l => l.target.instanceId));
+    const held = review.stranded?.find(c => c.kind === 'curve' && c.turns >= 2 && c.manaValue > you.finalLands &&
+      !review.cardsPlayed?.some(p => p.name === c.name));
+    return { level, you, opponent, headline: 'Early mana shortage',
+      summary: you.stall.detail + (treasures.size ? ' You created ' + treasures.size + ' Treasure token' + (treasures.size === 1 ? '.' : 's.') : '') +
+        (held ? ' ' + held.name + ' stayed in hand.' : '') };
+  }
   if (you.lateDraws.length) {
     const hand = review.playerMana.you.handLands;
     return {
@@ -504,7 +564,7 @@ function drawQualityAnalysis(review, seventeenLands = []) {
   };
 }
 
-function contributionAnalysis(review) {
+function contributionAnalysis(review, variance) {
   const deckNames = new Set((review.deck?.cards || []).map((card) => normalizeCardName(card.name)));
   const played = (review.cardsPlayed || []).filter((card) => deckNames.has(normalizeCardName(card.name)));
   const damage = played.filter(card => card.damage > 0)
@@ -531,6 +591,17 @@ function contributionAnalysis(review) {
     row.details.add(detail);
     support.set(source.name, row);
   };
+  const blockers = new Map();
+  for (const block of links.filter(l => l.kind === 'block')) {
+    if (!review.damageEvents?.some(e => e.turn === block.turn && e.combatDamage && e.amount > 0 &&
+        e.sourceCard?.instanceId === block.target.instanceId && e.affectedIds?.includes(block.source.instanceId))) continue;
+    if (!blockers.has(block.source.instanceId)) blockers.set(block.source.instanceId, new Set());
+    blockers.get(block.source.instanceId).add(block.turn);
+  }
+  for (const [id, turns] of blockers) {
+    if (turns.size >= 2) credit(links.find(l => l.kind === 'block' && l.source.instanceId === id).source,
+      'BLOCK', 'Blocked on ' + turns.size + ' turns');
+  }
   for (const play of combatBlocks(review, inferredLocalSeatId(review))) {
     if (play.blocker) credit(play.blocker, 'BLOCK', play.detail);
   }
@@ -552,6 +623,17 @@ function contributionAnalysis(review) {
       if (draw) credit(draw.source, 'DRAW', 'Drew ' + draw.target.name + ', which removed ' + target.name + ' on turn ' + turn);
       const hit = answerUntap(links, review.damageEvents || [], inferredLocalSeatId(review), link);
       if (hit) credit(hit.sourceCard, 'UNTAP', 'Dealt ' + hit.amount + ' after ' + source.name + ' untapped it on turn ' + turn);
+    }
+    if (kind === 'celebration') {
+      for (const entry of [source, link.second]) {
+        const creator = links.find(l => l.kind === 'token' && l.target.instanceId === entry.instanceId && l.turn === turn);
+        const cast = creator && links.find(l => l.kind === 'cast' && l.source.instanceId === creator.source.instanceId);
+        credit(cast?.source || creator?.source || entry, 'CELEBRATION', 'Enabled Celebration for ' + target.name + ' on turn ' + turn);
+      }
+    }
+    if (kind === 'blinkReturn') {
+      const cast = links.find(l => l.kind === 'cast' && l.source.instanceId === source.instanceId);
+      credit(cast?.source || source, 'RESPONSE', source.name + ' returned ' + target.name + ' after ' + link.threat.name + ' targeted it');
     }
     if (kind === 'counter') credit(source, 'COUNTER', `Countered ${target.name} on turn ${turn}`);
     if (kind === 'auraReturn') {
@@ -593,6 +675,7 @@ function contributionAnalysis(review) {
   const playedNames = new Set(played.map((card) => normalizeCardName(card.name)));
   const drawnNames = new Set((review.drawnCards || review.cardsSeen || []).map((card) => normalizeCardName(card.name)));
   const lvp = (review.stranded || [])
+    .filter(card => !(variance.you.kind === 'starved' && card.kind === 'curve' && card.manaValue > variance.you.finalLands))
     .filter((card) => card.turns >= 2 && drawnNames.has(normalizeCardName(card.name)) && !playedNames.has(normalizeCardName(card.name)))
     .slice(0, 2)
     .map((card) => ({
@@ -732,10 +815,20 @@ function dominanceAnalysis(review) {
   const first = trajectory[0];
   const final = trajectory.at(-1);
   const eligible = trajectory.filter((snapshot) => Number(snapshot.gameTurn || 0) >= 2);
-  const scores = eligible.map(controlScore);
+  // In a short concession, measure control from the first board or
+  // life change. Require a sustained attack and preserve any earlier deficit.
+  const pressure = new Set((review.damageEvents || []).filter(h => h.combatDamage && h.amount > 0 &&
+    h.sourceCard?.controllerSeatId === review.result?.winnerSeatId &&
+    h.affectedIds?.includes(3 - review.result?.winnerSeatId)).map(h => h.turn));
+  const start = eligible.findIndex(t => t.you.creatures || t.opponent.creatures ||
+    t.you.life !== first.you.life || t.opponent.life !== first.opponent.life);
+  const short = review.result?.reason === 'Concede' && pressure.size >= 3 && final.gameTurn <= 12 &&
+    start > 0 && eligible.length - start >= 5 && trajectory.every((t, i) => t.gameTurn === i + 1);
+  const window = short ? eligible.slice(start) : eligible;
+  const scores = window.map(controlScore);
   const controlled = scores.filter((score) => score >= 2).length;
-  const controlRate = eligible.length ? controlled / eligible.length : 0;
-  const neverBehind = scores.every((score) => score >= -2.5);
+  const controlRate = window.length ? controlled / window.length : 0;
+  const neverBehind = eligible.every(t => controlScore(t) >= -2.5);
   const minimumLife = Math.min(...trajectory.map((snapshot) => Number(snapshot.you.life ?? first.you.life ?? 0)));
   const yourLifeLost = Math.max(0, Number(first.you.life || 0) - Number(final.you.life || 0));
   const opponentLifeLost = Math.max(0, Number(first.opponent.life || 0) - Number(final.opponent.life || 0));
@@ -766,7 +859,7 @@ function dominanceAnalysis(review) {
     headline: blowout ? 'Wire-to-wire blowout' : (decisive ? 'Decisive win' : 'Competitive win'),
     neverBehind,
     controlRate: Math.round(controlRate * 100),
-    trackedTurns: eligible.length,
+    trackedTurns: window.length,
     minimumLife,
     yourLifeLost,
     opponentLifeLost,
@@ -783,7 +876,9 @@ function dominanceAnalysis(review) {
       boardLead: finalBoardLead
     },
     concession,
-    detail: blowout
+    detail: blowout && short
+      ? `You led on ${controlled} of ${window.length} turns from turn ${window[0].gameTurn} and ended ahead ${final.you.life}–${final.opponent.life}.`
+      : blowout
       ? `You never fell behind by Pick 42’s combined life, board, power, and hand-pressure measure; controlled ${Math.round(controlRate * 100)}% of tracked turns; and finished at ${Number(final.you.life || 0)} life to ${Number(final.opponent.life || 0)} with ${Number(final.you.nonlands || 0)} nonland permanents to ${Number(final.opponent.nonlands || 0)}.`
       : 'The win did not cross every conservative wire-to-wire threshold.'
   };
@@ -961,8 +1056,10 @@ function gameShapeAnalysis(review, dominance = dominanceAnalysis(review), defens
   const complete = tail.every((t, i) => t.gameTurn === last.gameTurn - 4 + i &&
     [t.you, t.opponent].every(p => [p.life, p.creatures, p.power].every(Number.isFinite)));
   const behind = tail.filter(t => t.opponent.power - t.you.power >= 5 && t.opponent.creatures > t.you.creatures);
+  const powerGap = last.opponent.power - last.you.power;
+  const underPressure = powerGap >= 8 || (powerGap >= 5 && last.you.life <= 3 && last.you.power === 0);
   if (review.won === false && !isEarlyConcession(review) && complete && behind.length >= 4
-      && last.opponent.power - last.you.power >= 8 && last.opponent.creatures - last.you.creatures >= 2
+      && underPressure && last.opponent.creatures - last.you.creatures >= 2
       && last.opponent.life >= 10 && !tail.some(t => t.you.life > t.opponent.life + 4)
       && maximumScore < 2.5) {
     return {
@@ -993,6 +1090,10 @@ function gameShapeAnalysis(review, dominance = dominanceAnalysis(review), defens
 
 function celebrateBlowout(review, dominance, baseVerdict, series) {
   if (dominance?.tier !== 'blowout') return baseVerdict;
+  if (review.result?.reason === 'Concede' && review.turns <= 12) {
+    return { scope: 'game', tone: 'positive', label: 'BLOWOUT', title: 'Sustained pressure',
+      summary: dominance.detail, action: series?.record ? 'This build is ' + series.record + '.' : '' };
+  }
   const seriesScope = Boolean(series?.verdict);
   const context = seriesScope ? `${series.record}, and this one was never close.` : 'That one was never close.';
   const analyticalAction = baseVerdict?.tone === 'change' || baseVerdict?.tone === 'caution'
@@ -1094,6 +1195,10 @@ function verdictAnalysis(review, { variance, drawQuality, contributions, gameSha
     };
   }
 
+  if (!won && yourVariance.stall && yourVariance.kind === 'starved') {
+    return { tone: 'caution', label: 'MANA SHORTAGE', title: 'Stalled on three lands',
+      summary: variance.summary, action: 'One shortage alone gives little evidence for changing the mana base.' };
+  }
   if (!won && ['HIGH', 'MODERATE'].includes(yourVariance.level) && ['flooded', 'starved'].includes(yourVariance.kind)) {
     return {
       tone: 'retry',
@@ -1284,13 +1389,15 @@ function reviewSeriesAnalysis(review, relatedReviews, seventeenLands) {
 
   // Early concessions keep their place in the record but contribute no card-level
   // evidence: an abandoned game must not feed repeated-signal conclusions.
-  const entries = completed.filter((candidate) => !isEarlyConcession(candidate)).map((candidate) => ({
-    review: candidate,
-    variance: varianceAnalysis(candidate),
-    drawQuality: drawQualityAnalysis(candidate, seventeenLands),
-    contributions: contributionAnalysis(candidate),
-    turningPoint: turningPointAnalysis(candidate)
-  }));
+  const entries = completed.filter(candidate => !isEarlyConcession(candidate)).map(candidate => {
+    const variance = varianceAnalysis(candidate);
+    return {
+      review: candidate, variance,
+      drawQuality: drawQualityAnalysis(candidate, seventeenLands),
+      contributions: contributionAnalysis(candidate, variance),
+      turningPoint: turningPointAnalysis(candidate)
+    };
+  });
   const wins = completed.filter((candidate) => candidate.won).length;
   const losses = completed.length - wins;
   const lvpCounts = new Map();
@@ -1497,6 +1604,9 @@ function eventGameNote(game) {
   if (turningPoint?.detected) return turningPoint.title;
   if (game.postGame.gameVerdict?.combatLesson) return game.postGame.gameVerdict.title;
   if (gameShape?.tier === 'recovery') return gameShape.detail;
+  if (mana?.stall && mana.kind === 'starved') return mana.stall.detail;
+  const attack = game.postGame.highlights?.find(h => h.beforeConcession);
+  if (attack) return attack.text;
   if (gameShape?.tier === 'one-sided') {
     const final = game.gameTrajectory?.at(-1);
     return final ? `Sustained pressure. Creature power ended at ${final.opponent.power} to your ${final.you.power}.` : gameShape.headline;
@@ -1629,7 +1739,7 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
   }
   const variance = varianceAnalysis(review);
   const drawQuality = drawQualityAnalysis(review, seventeenLands);
-  const contributions = contributionAnalysis(review);
+  const contributions = contributionAnalysis(review, variance);
   const dominance = dominanceAnalysis(review);
   const defense = defenseAnalysis(review);
   const gameShape = gameShapeAnalysis(review, dominance, defense);
@@ -1946,11 +2056,13 @@ class GameReviewTracker extends EventEmitter {
           power: creatures.reduce((total, card) => total + Math.max(0, Number(card.power || 0)), 0)
         };
       };
+      const opponent = boardSnapshot(opponentSeatId);
       record.gameTimeline.set(gameTurn, {
         gameTurn,
         activeSeatId: Number(state.turn?.activeSeatId || 0) || null,
         you: boardSnapshot(state.localSeatId),
-        opponent: boardSnapshot(opponentSeatId)
+        opponent: { ...opponent, peakCreatures: Math.max(
+          record.gameTimeline.get(gameTurn)?.opponent.peakCreatures || 0, opponent.creatures) }
       });
     }
 
@@ -2136,7 +2248,10 @@ class GameReviewTracker extends EventEmitter {
         else if (entry?.from === 'ZoneType_Library') origins.fromLibrary++;
         else if (land.objectType === 'GameObjectType_Token' || (entry && entry.from !== 'ZoneType_Hand')) origins.other++;
       }
+      const basics = lands.filter(c => Object.values(COLOR_NAMES).includes(c.name)).map(c => c.name);
       const observation = {
+        ...(activeSeatId !== Number(state.localSeatId) && { sameBasic: basics.length === lands.length && new Set(basics).size === 1 ? basics[0] : null,
+          basicNames: [...new Set(basics)] }),
         gameTurn,
         lands: lands.length,
         origins,
