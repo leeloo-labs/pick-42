@@ -281,7 +281,7 @@ function renderReview() {
   }
   setText('review-moments-title', gameShape.tier === 'controlled' ? gameShape.headline : 'How the game unfolded');
   const moments = [...(analysis.highlights || [])];
-  if (review.won && turningPoint.detected && (analysis.verdict?.scope !== 'game' || analysis.verdict?.label !== turningPoint.label)) {
+  if (review.won && turningPoint.detected && turningPoint.kind !== 'sweep' && (analysis.verdict?.scope !== 'game' || analysis.verdict?.label !== turningPoint.label)) {
     moments.push({ turn: turningPoint.turn, text: turningPoint.summary + ' ' + turningPoint.action });
   }
   moments.sort((a, b) => a.turn - b.turn);
@@ -316,9 +316,10 @@ function renderReview() {
   // featured midgame swing or possible alternative.
   const groups = [...grouped.values()];
   const swing = groups.findIndex(lines => lines.some(line => line.incomingDamage >= 8));
+  const exchange = groups.findIndex(lines => lines.some(line => line.exchange));
   const option = groups.findIndex(lines => lines.some(line => line.alternative));
   rows.forEach((row, i) => {
-    if (!more.hidden && i < rows.length - 4 && i !== option && i !== swing) row.classList.add('review-extra-play');
+    if (!more.hidden && i < rows.length - 4 && i !== option && i !== swing && i !== exchange) row.classList.add('review-extra-play');
   });
   byId('review-moment-list').replaceChildren(...rows);
   const variance = analysis.variance || {};
@@ -371,6 +372,8 @@ function renderReview() {
   }
 
   renderReviewImpactList('review-mvp-list', contributions.mvp, contributions.mvpEmpty || 'No evidence-backed MVP yet.');
+  byId('review-opponent-impact').hidden = !contributions.opponent?.length;
+  renderReviewImpactList('review-opponent-list', contributions.opponent || [], '');
   const featured = new Set((contributions.mvp || []).map(row => row.name));
   const otherDamage = (contributions.damage || []).filter(row => !featured.has(row.name));
   byId('review-other-damage').hidden = !otherDamage.length;
@@ -403,7 +406,7 @@ function renderReview() {
   if (verdict.deviation) {
     setText('review-verdict-deviation', `Played with changes to the modeled ${verdict.deviation.modeledName} build: ${verdict.deviation.phrase}`);
   }
-  byId('review-verdict-action').hidden = verdict.scope === 'event' && !verdict.action;
+  byId('review-verdict-action').hidden = verdict.action === '' || (verdict.scope === 'event' && !verdict.action);
   setText('review-verdict-action', verdict.action ?? 'Keep playing.');
   byId('review-disclaimer').replaceChildren(
     iconElement('shield-check'),

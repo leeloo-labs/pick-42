@@ -1,5 +1,7 @@
 'use strict';
 
+const { exchanges } = require('./review-board.cjs');
+
 const { largestHit, combatBlocks, lateRecovery, opponentPlays } = require('./review-sequences.cjs');
 
 const total = hits => hits.reduce((sum, hit) => sum + hit.amount, 0);
@@ -600,7 +602,10 @@ function utilityPlays(links, finish, add) {
 
 function reviewHighlights(review, seat, finish = winningFinish(review), defense = null) {
   if (!seat || review.status !== 'complete') return [];
-  const links = review.links || [];
+  const allLinks = review.links || [];
+  const combined = exchanges(allLinks, seat);
+  const grouped = new Set(combined.flatMap(group => group.members));
+  const links = allLinks.filter(l => !grouped.has(l));
   const damage = review.damageEvents || [];
   const moments = [];
   const graveCasts = new Map();
@@ -610,6 +615,7 @@ function reviewHighlights(review, seat, finish = winningFinish(review), defense 
     if (graveCastId) graveCasts.set(graveCastId, moment);
     return moment;
   };
+  for (const play of combined) add(play.turn, play.text).exchange = true;
   utilityPlays(links, finish, add);
   opponentPlays(links, add);
   const casts = links.filter(l => l.kind === 'cast');

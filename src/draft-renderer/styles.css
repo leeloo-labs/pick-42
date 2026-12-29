@@ -1207,6 +1207,9 @@ button { color: inherit; }
 .review-list-empty { display: block; grid-column: 1 / -1; padding: 11px; border: 1px dashed rgba(47,42,50,.13); border-radius: 9px; color: var(--quiet); background: rgba(255,255,255,.18); font-size: 11px; line-height: 1.45; }
 .review-contribution-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
 .review-contribution-card .review-impact-list { grid-template-columns: 1fr; }
+#review-opponent-impact { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+#review-opponent-impact h3 { margin: 0; }
+#review-opponent-list { margin-top: 7px; }
 .review-contribution-card.mvp { border-color: rgba(46,122,77,.2); }
 .review-contribution-card.lvp { border-color: rgba(166,68,58,.16); }
 .review-event-recap { list-style: none; padding: 0; margin: 10px 0 0; }

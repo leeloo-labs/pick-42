@@ -39,6 +39,14 @@ function largestHit(review, seat) {
   }
   const split = hits.length === 2 ? ' (' + hits[0].amount + ' first strike + ' + hits[1].amount + ' regular)' : '';
   lines.push((lines.length ? 'The attacker' : attacker.name) + ' dealt ' + sum(hits) + ' damage to you' + split + '.');
+  if (combat(hits[0]) && hits[0].combatWindow != null) {
+    const group = incoming.filter(e => combat(e) && e.turn === turn && e.combatWindow === hits[0].combatWindow);
+    // A partial view of either damage step can't establish the attack total.
+    if (group.every(e => e.combatDamage === true && e.sourceCard.instanceId && hits.some(h => h.stateId === e.stateId)) &&
+        new Set(group.map(h => h.sourceCard.instanceId)).size > 1) {
+      lines.push('The full attack dealt ' + sum(group) + ' damage.');
+    }
+  }
   const life = t => review.gameTrajectory?.find(x => x.gameTurn === t)?.you.life;
   if (life(turn - 1) - life(turn) === sum(hits)) lines.push('Your life went from ' + life(turn - 1) + ' to ' + life(turn) + '.');
   return { turn, text: lines.join(' '), amount: sum(hits) };

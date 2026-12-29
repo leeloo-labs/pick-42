@@ -41,6 +41,10 @@ function supportedClans(pool, profileOf, quality = () => 1) {
     .sort((a, b) => b.score - a.score);
 }
 
+function omenFor(card, setCode) {
+  return isDragonstorm(setCode) ? omens.get(card.name) : null;
+}
+
 function dragonRoles(card, setCode, payable) {
   if (!isDragonstorm(setCode)) return {};
   const omen = omens.get(card.name);
@@ -87,4 +91,4 @@ function dragonSynergy(r, count, add) {
   }
 }
 
-module.exports = { isDragonstorm, supportedClans, dragonRoles, dragonSynergy };
+module.exports = { omenFor, isDragonstorm, supportedClans, dragonRoles, dragonSynergy };

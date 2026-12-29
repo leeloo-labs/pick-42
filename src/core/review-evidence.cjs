@@ -13,6 +13,7 @@ const compact = card => ({ instanceId: card.instanceId, name: card.name });
 // copy with the same name must never inherit a previous object's trigger.
 class ReviewEvidence {
   constructor() {
+    this.pendingDamage = new Map();
     this.milled = new Map();
     this.selected = new Map();
     this.returnedLands = new Map();
@@ -308,6 +309,43 @@ class ReviewEvidence {
     }
     this.opponent.capture(update, state, { number, parent, card, zone, zoneOwner, category, priorIds, resolvedTargets, deaths, record });
 
+    // A surveil or similar choice can split damage and state-based
+    // deaths across updates. Keep only the same resolving spell and IDs.
+    if (update.type === 'GameStateType_Full' || update.update === 'GameStateUpdate_Undo') this.pendingDamage.clear();
+    for (const [id, hit] of this.pendingDamage) {
+      if (turn !== hit.turn || !state.stack.some(c => c.instanceId === id)
+          || annotations.some(a => has(a, 'DamageDealt') && a.affectedIds?.includes(hit.victim.instanceId))) {
+        this.pendingDamage.delete(id);
+      } else if (annotations.some(a => has(a, 'ResolutionComplete') && Number(a.affectorId) === id)) {
+        if (deaths.has(hit.victim.instanceId)) {
+          record('assistedDamage', hit.spell, hit.dealer, { victim: hit.victim, amount: hit.amount });
+        }
+        this.pendingDamage.delete(id);
+      }
+    }
+
+    // Link only visible casualties of the same damage batch. Keep both
+    // sides separate even if the source also hit surviving creatures.
+    const batches = new Map();
+    for (const a of annotations) {
+      const id = Number(a.affectorId);
+      if (!has(a, 'DamageDealt') || !(number(a, 'damage') > 0) || !own(id)) continue;
+      const source = state.battlefield.find(c => c.instanceId === id) || state.stack.find(c => c.instanceId === id);
+      if (!named(source) || creature(source) || source.controllerSeatId !== seat) continue;
+      for (const target of a.affectedIds || []) {
+        const victim = state.battlefield.find(c => c.instanceId === Number(target));
+        if (!creature(victim)) continue;
+        if (!batches.has(id)) batches.set(id, { source, victims: new Map() });
+        batches.get(id).victims.set(victim.instanceId, victim);
+      }
+    }
+    for (const { source, victims } of batches.values()) {
+      if (victims.size < 2) continue;
+      for (const victim of victims.values()) {
+        if (deaths.has(victim.instanceId)) record('sweepDeath', source, victim, { controller: victim.controllerSeatId });
+      }
+    }
+
     // Both public creatures must exchange damage and die in this combat
     // update. A block or a trip to the graveyard alone isn't a trade.
     if (deaths.size >= 2 && state.turn.phase === 'Combat') {
@@ -332,6 +370,20 @@ class ReviewEvidence {
       const from = Number(a.affectorId);
       if (has(a, 'ResolutionStart')) resolving = from;
       if (has(a, 'ResolutionComplete')) resolving = null;
+      // Public trigger outcomes only. A draw contributes a count, never
+      // the identity of a card drawn by the opponent.
+      if (resolving && from === resolving && (has(a, 'ModifiedLife') || has(a, 'ZoneTransfer'))) {
+        const permanent = state.battlefield.find(c => c.instanceId === parent(from) && c.controllerSeatId === 3 - seat);
+        if (creature(permanent)) {
+          if (has(a, 'ModifiedLife') && a.affectedIds?.includes(3 - seat) && number(a, 'life') > 0) {
+            record('opponentGain', permanent, permanent, { activationId: from, amount: number(a, 'life') });
+          }
+          if (has(a, 'ZoneTransfer') && category(a) === 'Draw' && zone(number(a, 'zone_src')) === 'ZoneType_Library' &&
+              zone(number(a, 'zone_dest')) === 'ZoneType_Hand' && zoneOwner(number(a, 'zone_dest')) === 3 - seat) {
+            record('opponentDraw', permanent, permanent, { activationId: from, amount: a.affectedIds.length });
+          }
+        }
+      }
       if (has(a, 'ModifiedLife') && from === resolving && a.affectedIds?.length === 1 &&
           a.affectedIds[0] === seat && number(a, 'life') < 0) {
         const lost = this.bouncedAuras.get(parent(from));
@@ -368,8 +420,15 @@ class ReviewEvidence {
             state.stack.some(c => c.instanceId === from && c.controllerSeatId === seat && /\b(Instant|Sorcery)\b/.test(c.typeLine))) {
           this.shortfalls.hit(update, turn, own(from), victim, amount);
         }
-        if (!deaths.has(victimId)) continue;
         const targetedDealer = targets.includes(from) && creature(dealer);
+        if (!deaths.has(victimId)) {
+          if (targetedDealer && dealer.controllerSeatId === seat && victim.controllerSeatId === 3 - seat &&
+              own(resolving) && annotations.some(x => has(x, 'MultistepEffectStarted')) &&
+              !annotations.some(x => has(x, 'ResolutionComplete') && Number(x.affectorId) === resolving)) {
+            this.pendingDamage.set(resolving, { turn, spell: own(resolving), dealer: compact(dealer), victim: compact(victim), amount });
+          }
+          continue;
+        }
         const spell = opposingSpell(resolving);
         if (spell && victim.controllerSeatId === seat &&
             (from === resolving || (targetedDealer && dealer.controllerSeatId === 3 - seat))) {

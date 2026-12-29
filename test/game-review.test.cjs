@@ -861,7 +861,7 @@ test('surfaces only a fully confirmed nonlethal-attack-to-menace-lethal turning 
 
   const review = tracker.snapshot().latest;
   const turningPoint = turningPointAnalysis(review);
-  assert.equal(review.captureVersion, 17);
+  assert.equal(review.captureVersion, 18);
   assert.equal(turningPoint.detected, true);
   assert.equal(turningPoint.label, 'TACTICAL EXPOSURE');
   assert.match(turningPoint.title, /Turn 20/);
@@ -2258,4 +2258,142 @@ test('a Treasure and sacrifice are credited only to the matched cast or activati
   links[2].handId = 55;
   links[5].activationId = 88;
   assert.doesNotMatch(replay(), /drew Nightmare|drew Swamp/);
+});
+
+test('a multistep bite and a double trade are one exchange only with proven deaths and a matching resolution', () => {
+  const fixture = require('../fixtures/review-dragonstorm.cjs');
+  const moments = edit => supportReplay(edit, fixture).postGame.highlights.filter(h => h.text.includes('Appraiser'));
+  const exchange = moments();
+  assert.equal(exchange.length, 1);
+  assert.match(exchange[0].text, /Piercing Exhale.*Tawnyback dealt 4 to Jeskai Shrinekeeper.*traded with 2 copies of Sibsig Appraiser/);
+  assert.doesNotMatch(moments(s => s[2].annotations.splice(1,1))[0].text, /Shrinekeeper/);
+  assert.doesNotMatch(moments(s => s[2].annotations.splice(2))[0].text, /Shrinekeeper/);
+  assert.equal(moments(s => s[4].annotations.splice(-2)).some(h => /2 copies/.test(h.text)), false);
+});
+
+test('late missed lands do not outweigh early development with a Globe, and real early stalls still count', () => {
+  const timeline = [1,2,3,4,4,5,5,5,5,6,7,7,7].map((lands, i) => ({
+    lands, playerTurn: i + 1, gameTurn: 2 * i + 2, rocks: i >= 6 ? ['Dragonstorm Globe'] : []
+  }));
+  const game = { status: 'complete', won: false, turns: 26, result: { winnerSeatId: 2, reason: 'Concede' },
+    deck: { total: 40, cards: [], lands: [{ quantity: 17 }] },
+    playerMana: { you: { timeline, sample: { complete: true, cards: 24, lands: 8 } } } };
+  const mana = () => analyzePostGameReview(game).postGame.variance.you;
+  assert.equal(mana().kind, 'stable');
+  assert.equal(mana().permanentSources, 8);
+  assert.equal(mana().observedLands, 8);
+  assert.match(mana().detail, /10.2 expected.*7 lands \+ Dragonstorm Globe/);
+  timeline[2].lands = timeline[3].lands = 2;
+  assert.equal(mana().kind, 'starved');
+});
+
+test('a usable rock pays for a missing color only while available with the card', () => {
+  const run = extra => {
+    const tracker = new GameReviewTracker();
+    const rock = { ...card(77, 'Globe', '{3}', 'Artifact'), rulesText: '{T}: Add one mana of any color.', ...extra };
+    tracker.arm({ deck: { total: 40, cards: [burn] } });
+    for (const turn of [1,3,5]) tracker.consume(state({ turn, hand: [burn], lands: [swampOne, swampTwo, rock],
+      complete: turn === 5, won: false }));
+    return tracker.snapshot().latest;
+  };
+  assert.deepEqual(run({}).stranded, []);
+  assert.equal(run({ tapped: true }).stranded[0].turns, 3);
+  assert.equal(run({ rulesText: '{T}: Add one mana of any color. Spend this mana only to cast Dragons.' }).stranded[0].turns, 3);
+});
+
+test('opposing MVP follows actual player damage and public triggers across a return to play', () => {
+  const { opposingImpact } = require('../src/draft/review-board.cjs');
+  const damageEvents = [4,5,5].map((amount, i) => ({
+    amount, kind: 'damage', turn: 7 + i * 2, annotationKey: 'hit' + i, stateId: 22 + i * 10,
+    affectedIds: [1], combatDamage: true, combatWindow: i,
+    sourceCard: { name: 'Jeskai Shrinekeeper', controllerSeatId: 2, stableId: 12, instanceId: i === 2 ? 52 : 12 }
+  }));
+  const links = damageEvents.flatMap(e => ['opponentDraw','opponentGain'].map(kind => ({
+    kind, turn: e.turn, stateId: e.stateId + 1, source: e.sourceCard, amount: 1
+  })));
+  links.push({ ...links[0], source: { instanceId: 52 } });
+  damageEvents.push(damageEvents[0], { ...damageEvents[1], amount: 7, annotationKey: 'other', affectedIds: [44] });
+  const review = { status: 'complete', damageEvents, links };
+  assert.deepEqual(opposingImpact(review, 1), [{ name: 'Jeskai Shrinekeeper', label: '14 TO YOU',
+    detail: '4 + 5 + 5 damage across 3 attacks · 3 cards drawn · 3 life gained' }]);
+  assert.deepEqual(opposingImpact(review, 2), []);
+});
+
+test('projected lethal accounts for a gain land and declines uncertain or survivable positions', () => {
+  const { landOptions, nextAttack } = require('../src/draft/review-board.cjs');
+  const land = { ...card(10, 'Rugged Highlands', '', 'Land'),
+    rulesText: 'This land enters tapped.\nWhen this land enters, you gain 1 life.\n{T}: Add {R} or {G}.' };
+  const view = { ...state({ turn: 26, hand: [land], lands: [] }), zones: [{ seatId: 1, hand: 1 }],
+    availableActions: [{ type: 'Play', instanceId: 10 }] };
+  const creatures = [4,7,6,5,3].map((power, i) => ({ power, controllerSeatId: i < 2 ? 1 : 2, tapped: false }));
+  const review = { status: 'complete', won: false, result: { reason: 'Concede' }, turns: 26, yourTurnsObserved: 13,
+    gameTrajectory: [{ gameTurn: 26, activeSeatId: 1, you: { life: 2, hand: 1, creatures: 2 }, opponent: { life: 8, creatures: 3 } }],
+    endBoard: { phase: 'First main', stack: 0, options: landOptions(view), creatures } };
+  assert.deepEqual(nextAttack(review, 1).evidence, { power: [6,5,3], blockers: 2, damage: 3, life: 3 });
+  assert.match(nextAttack(review, 1).summary, /Rugged Highlands could have brought you to 3/);
+  assert.equal(nextAttack(review, 2), null);
+  creatures[4].power = 2;
+  assert.equal(nextAttack(review, 1), null);
+  creatures[4].power = 3;
+  creatures[4].defender = true;
+  assert.equal(nextAttack(review, 1), null);
+  assert.equal(landOptions({ ...view, availableActions: [...view.availableActions, { type: 'Activate' }] }), null);
+  assert.equal(landOptions({ ...view, hand: [land, burn] }), null);
+  assert.equal(landOptions({ ...view, battlefield: [{ typeLine: 'Creature', rulesText: 'Landfall — Draw a card.' }] }), null);
+});
+
+test('the final sweep counts only distinct deaths in a single damage batch on both sides', () => {
+  const { card, zone, annotate, move, turn } = require('../fixtures/review-support.cjs');
+  const catalog = {
+    110: { name: 'Dragonback Assault', typeLine: 'Enchantment' },
+    111: { name: 'Token', typeLine: 'Creature' }
+  };
+  const victims = [31,32,33,34];
+  const states = [
+    { gameInfo: { matchID: 'synthetic-sweep', gameNumber: 1 }, turnInfo: turn(16),
+      gameObjects: [card(30,110,11), ...victims.map(id => card(id,111,11,id === 31 ? 1 : 2))],
+      zones: [zone(11,30,...victims),zone(13),zone(15)] },
+    { annotations: [...victims.map(id => annotate('DamageDealt',30,id,{ damage: 3 })),
+      ...victims.flatMap(id => move('SBA_Damage',0,id,id+10,11,id === 31 ? 13 : 15))],
+      zones: [zone(11,30),zone(13,41),zone(15,42,43,44)] },
+    { gameInfo: { stage: 'GameStage_GameOver', results: [{ winningTeamId: 1, reason: 'ResultReason_Concede' }] } }
+  ];
+  const review = supportReplay(undefined, { catalog, states });
+  const links = review.links.filter(l => l.kind === 'sweepDeath');
+  assert.equal(links.length, 4);
+  const game = { ...review, turns: 16, yourTurnsObserved: 8, links: [...links, links[1]],
+    gameTrajectory: [{ gameTurn: 16, opponent: { life: 20, creatures: 0 }, you: { power: 8, creatures: 2 } }] };
+  assert.match(turningPointAnalysis(game).summary, /3 opposing creatures and 1 of yours died.*20 life.*8 power/);
+  links[2].stateId++;
+  assert.notEqual(turningPointAnalysis(game).kind, 'sweep');
+});
+
+test('incoming damage shows the full attack separately from the leading attacker', () => {
+  const { largestHit } = require('../src/draft/review-sequences.cjs');
+  const damageEvents = [6,3,2].map((amount, i) => ({ kind: 'damage', turn: 9, stateId: 90, combatWindow: 1,
+    amount, combatDamage: true, step: 'Combat damage', affectedIds: [1],
+    sourceCard: { instanceId: 10+i, controllerSeatId: 2, name: i ? 'Warrior' : 'Vanguard' } }));
+  const line = () => largestHit({ damageEvents }, 1).text;
+  assert.match(line(), /Vanguard dealt 6 damage to you. The full attack dealt 11 damage/);
+  damageEvents[1].combatWindow = 2;
+  damageEvents[2].affectedIds = [42];
+  assert.doesNotMatch(line(), /full attack/);
+});
+
+test('opponent draw and life credit requires a public creature trigger, without identifying the drawn card', () => {
+  const { card, ability, zone, annotate, move, turn } = require('../fixtures/review-support.cjs');
+  const catalog = { 101: { name: 'Jeskai Shrinekeeper', typeLine: 'Creature' } };
+  const states = [
+    { gameInfo: { matchID: 'synthetic-trigger', gameNumber: 1 }, turnInfo: turn(9, 'Step_CombatDamage'),
+      gameObjects: [card(30,101,11,2), { ...ability(31,30), ownerSeatId: 2, controllerSeatId: 2 }],
+      zones: [zone(10,31),zone(11,30),{ ...zone(14,45), ownerSeatId: 2 },{ ...zone(12), ownerSeatId: 2 }] },
+    { annotations: [annotate('DamageDealt',30,1,{ damage: 4, type: 1 })] },
+    { annotations: [annotate('ResolutionStart',31,31),annotate('ModifiedLife',31,2,{ life: 1 }),
+      ...move('Draw',31,45,55,14,12),annotate('ResolutionComplete',31,31)] },
+    { gameInfo: { stage: 'GameStage_GameOver', results: [{ winningTeamId: 2, reason: 'ResultReason_Concede' }] } }
+  ];
+  const result = edit => supportReplay(edit, { catalog, states }).postGame.contributions.opponent[0];
+  assert.match(result().detail, /1 card drawn · 1 life gained/);
+  assert.doesNotMatch(result(s => s[2].annotations.shift()).detail, /drawn|gained/);
+  assert.doesNotMatch(result(s => { s[2].annotations[3].affectorId = 88; }).detail, /drawn/);
 });
