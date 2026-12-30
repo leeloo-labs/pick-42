@@ -1,6 +1,6 @@
 'use strict';
 
-const { isDragonstorm, supportedClans } = require('./dragonstorm.cjs');
+const { isDragonstorm, supportedClans, monumentFit, usableFilter } = require('./dragonstorm.cjs');
 
 const { buildArchetypeContext, trophyCopies, normalizeFormat } = require('./archetype-corpus.cjs');
 const { normalizeCardName } = require('./csv.cjs');
@@ -135,6 +135,8 @@ function scorePoolCards({ cards, seventeenLands, untapped, archetype, setCode })
     const cost = castingValue(card, archetype.colors);
     const roles = { ...cardRoles(card), ...planRoles({ ...card, manaValue: value }, setCode, face => canPlay(face, archetype.colors)) };
     const modes = modeEvidence(card, roles, archetype.colors);
+    const monument = isDragonstorm(setCode) && monumentFit(card, archetype.colors);
+    if (monument) modes.push(monument);
     if (roles.omen) {
       const omen = cardRoles({ ...roles.omen, rulesText: roles.omen.oracleText });
       roles.interaction ||= omen.interaction;
@@ -256,7 +258,7 @@ function assembleSpells(scoredCards, archetype, context, target, strategy) {
   const selected = [];
   const available = [...scoredCards];
   const eligibleCreatureCount = available.filter((card) => card.roles.creature).length;
-  const creatureTarget = Math.min(strategy === 'spells' ? 10 : strategy === 'dragons' ? 12 : strategy === 'pressure' ? 15 : 14, eligibleCreatureCount);
+  const creatureTarget = Math.min(strategy === 'spells' ? 10 : ['dragons', 'attrition'].includes(strategy) ? 12 : strategy === 'pressure' ? 15 : 14, eligibleCreatureCount);
 
   // The pool is fixed for one sort. Score each candidate once per pass,
   // preserving the tie-breaks and the order used by the swap search.
@@ -282,6 +284,11 @@ function assembleSpells(scoredCards, archetype, context, target, strategy) {
     reserve('dragon', 4);
     reserve('globe', 1);
     reserve('forecaster', 1);
+  } else if (strategy === 'attrition') {
+    reserve('touch', 2);
+    reserve('bite', 2);
+    reserve('graveFuel', 3);
+    reserve('gravePayoff', 1);
   } else if (strategy === 'spells') {
     reserve('spell', 8);
     reserve('spellPayoff', 2);
@@ -304,7 +311,8 @@ function assembleSpells(scoredCards, archetype, context, target, strategy) {
     const support = planCounts(selected);
     const wide = pressurePlan(support);
     const reconsider = new Set(available.filter(c =>
-      (c.roles.forecaster || c.roles.tutorTarget || c.roles.dragonSource || c.roles.omen || c.roles.artifactPayoff || c.roles.spellPayoff || c.roles.bigSpellPayoff || c.roles.graveyardDamage || c.roles.temporaryTheft
+      ((support.bite >= 2 && c.roles.interaction) || c.roles.touch || c.roles.bite || c.roles.graveFuel || c.roles.gravePayoff
+        || c.roles.forecaster || c.roles.tutorTarget || c.roles.dragonSource || c.roles.omen || c.roles.artifactPayoff || c.roles.spellPayoff || c.roles.bigSpellPayoff || c.roles.graveyardDamage || c.roles.temporaryTheft
         || (wide && (c.roles.pressurePayoff || c.roles.creatureToken || (c.roles.cheapAttacker && support.cheapAttacker < 8))))
       && planFit(c, support, wide).score >= 0));
     // Keep the extra search small for Sealed, which evaluates ten pairs.
@@ -345,6 +353,9 @@ function selectSpells(scoredCards, archetype, context, target) {
   if (available.dragonSource >= 4 && available.globe) {
     const dragons = assembleSpells(scoredCards, archetype, context, target, 'dragons');
     if (planCounts(dragons.selected).dragonSource >= 4) options.push(dragons);
+  }
+  if (available.bite >= 2 && available.touch >= 2 && available.graveFuel >= 3 && available.gravePayoff) {
+    options.push(assembleSpells(scoredCards, archetype, context, target, 'attrition'));
   }
   if (supportsSpells(available)) {
     const spells = assembleSpells(scoredCards, archetype, context, target, 'spells');
@@ -568,6 +579,24 @@ function allocateLands(selected, draftedLands, archetype, landCount) {
   return { lands, sources, targets, demand: demand.demand, warnings };
 }
 
+// Late fixing can cover a narrow gap for single-pip spells. Require two
+// independently castable helpers per missing source. Allocate each helper
+// at most once, even if it can produce all three colors.
+function clanBackup(build, short) {
+  if (!build.clan || !short.length || short.length > 2 || !build.available || build.score === null) return false;
+  const cards = build.mainDeck.flatMap(card => Array.from({ length: card.quantity }, () => ({ card, p: manaProfile(card) })));
+  const helpers = new Set();
+  for (const color of short) {
+    const sources = build.mana.sources[color];
+    if (sources < 5 || build.mana.targets[color] - sources !== 1 || cards.some(({ p }) => p.fixedPips[color] > 1)) return false;
+    const base = build.colors.filter(c => !short.includes(c));
+    const available = cards.filter(entry => usableFilter(entry, base, color));
+    if (available.length < 2) return false;
+    for (const entry of available) helpers.add(entry);
+  }
+  return helpers.size >= 2 * short.length;
+}
+
 // Compare small changes to the spell mix against the actual 17-land
 // allocation. Only trade a marginal spell for a smaller source deficit.
 function balanceClanMana(selection, lands, archetype, landCount, context) {
@@ -657,7 +686,7 @@ function assembleBuild({ pool, seventeenLands, untapped, archetype, archetypeCor
 
   return {
     ...archetype,
-    gamePlan: complete ? describePlan(planCounts(selected)) : null,
+    gamePlan: complete ? describePlan(planCounts(selected), selected) : null,
     available: complete,
     shortage: Math.max(0, 40 - selected.length - landCount),
     evidence,
@@ -872,13 +901,18 @@ function buildPickTwoDecks(options) {
 function orderByMana(builds, matchesLock = () => false) {
   const shortage = build => Object.entries(build.mana.targets).reduce((total, [color, target]) =>
     total + Math.max(0, target - build.mana.sources[color]), 0);
-  // A construction score describes the spells. Prefer a complete plan
-  // meeting its source targets before breaking ties on that score.
+  // Use the same half-point cost as balanceClanMana for backed gaps.
+  // Keep the printed spell score and the actual land warning unchanged.
+  const backed = new Set(builds.filter(build => clanBackup(build,
+    build.colors.filter(c => build.mana.sources[c] < build.mana.targets[c]))));
+  const deficit = b => backed.has(b) ? 0 : shortage(b);
+  const adjusted = b => (b.score ?? 0) - (backed.has(b) ? 0.5 * shortage(b) : 0);
   builds.sort((a, b) => Number(b.available) - Number(a.available)
     || Number(matchesLock(b)) - Number(matchesLock(a))
     || Number(b.score !== null) - Number(a.score !== null)
-    || shortage(a) - shortage(b)
-    || (b.score ?? 0) - (a.score ?? 0));
+    || deficit(a) - deficit(b)
+    || adjusted(b) - adjusted(a)
+    || shortage(a) - shortage(b));
   return builds.filter(build => !build.splashColors.length || (build.score !== null
     && build.mainDeck.some(card => card.splashBurden > 0))).map((build, index) => {
     const short = Object.entries(build.mana.targets).filter(([color, target]) => build.mana.sources[color] < target)
@@ -887,7 +921,10 @@ function orderByMana(builds, matchesLock = () => false) {
     const label = index === 0 && build.available && !short.length
       ? (matchesLock(build) ? 'LOCKED LANE' : build.clan ? 'THREE-COLOR CLAN · MANA TARGETS MET' : 'MANA TARGETS MET')
       : short.length ? 'SHORT · ' + short.join(' · ') : build.label;
-    return { ...build, label, manaNote };
+    const constructionNotes = backed.has(build) ? [...build.constructionNotes,
+      'Later fixing helps with ' + short.join(' and ') + '. The build order deducts ' + (0.5 * shortage(build)).toFixed(1)
+        + ' for early mana risk. The score compares spells.'] : build.constructionNotes;
+    return { ...build, label, manaNote, constructionNotes };
   });
 }
 

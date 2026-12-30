@@ -1,6 +1,6 @@
 'use strict';
 
-const { isDragonstorm, supportedClans, dragonSynergy } = require('./dragonstorm.cjs');
+const { isDragonstorm, supportedClans, dragonSynergy, powerRemoval, monumentFit, splashOption } = require('./dragonstorm.cjs');
 
 const { normalizeCardName } = require('./csv.cjs');
 const { buildArchetypeContext, evaluateArchetypeSignal, normalizeFormat } = require('./archetype-corpus.cjs');
@@ -1059,6 +1059,15 @@ function analyzeCardRole(card) {
   if (!hasAdditionalCost && /\b(?:Destroy|Exile) target creature\./i.test(text)) {
     return { score: 6, kind: 'premium-removal', detail: 'premium unconditional removal' };
   }
+  if (powerRemoval(text)) {
+    return { score: 2, kind: 'conditional-removal', detail: 'needs a creature in play to deal damage' };
+  }
+  if (/creature card from your graveyard.*deals damage equal to that card['’]s power to target creature/i.test(text)) {
+    return { score: 2, kind: 'conditional-removal', detail: 'damage needs a creature card in the graveyard' };
+  }
+  if (/enchanted creature gets -[4-9]\/-?0 and loses all abilities/i.test(text)) {
+    return { score: 2, kind: 'conditional-removal', detail: 'reduces power and removes abilities' };
+  }
   const damage = Number(text.match(/\bdeals? (\d+) damage to target creature/i)?.[1]);
   if (Number.isFinite(damage) && damage >= 5) return { score: 3, kind: 'strong-removal', detail: 'high-damage removal' };
   if (!hasAdditionalCost && /\b(?:Destroy|Exile) target (?:tapped |attacking |blocking )?creature\b/i.test(text)) {
@@ -1118,6 +1127,7 @@ function strategyRoleScores(card, interactionRole = analyzeCardRole(card)) {
   if (cardAdvantage) { control += 2.4; if (value >= 4) aggression -= 0.8; }
   if (sweeper) { aggression -= 2; control += 4; }
 
+  if (creature && /\bDefender\b/i.test(text)) aggression = Math.min(0, aggression);
   const aggressionDetail = aggression >= 1.5
     ? (value <= 2 && creature ? 'efficient early pressure' : (combatTrick || tempo ? 'tempo for an aggressive plan' : 'aggressive threat'))
     : (aggression <= -1 ? 'slow for an aggressive plan' : null);
@@ -1403,7 +1413,19 @@ function scoreDraftPack({
     : { ...inferredColorContext, confidence: inferredColorContext.confidence *
         (stayOpen ? 0 : pickTwo ? clamp(choices.length / 30, 0.15, 0.65) : 1) };
 
-  const supportColors = draftLane.status === 'open' ? null : draftLane.colors;
+  // An open pair is useful for cost estimates without imposing a lock.
+  const openColors = tdm && draftLane.mode === 'auto' && draftLane.status === 'open' && supportedColors(choices);
+  const earlyBase = openColors && draftLane.colors?.length === 2 && draftLane.colors.every(c => openColors.has(c));
+  if (earlyBase && colorContext.established) {
+    colorContext.acceptedColors = [...draftLane.colors];
+    colorContext.primaryColors = [...draftLane.colors];
+    colorContext.secondaryColors = [];
+  }
+  const supportColors = draftLane.status === 'open' && !earlyBase ? null : draftLane.colors;
+  const automaticBase = tdm && draftLane.mode === 'auto' ? supportColors : null;
+  const paths = automaticBase ? choices.map(card => ({ card, p: manaProfile(card) })) : [];
+  const splashTargets = automaticBase?.length === 3
+    ? choices.filter(c => manaValue(c.manaCost) >= 4).map(c => splashOption(c, supportColors, paths, manaProfile)).filter(Boolean) : [];
   const forCurve = card => supportColors && /2\/[WUBRG]/.test(card.manaCost)
     ? { ...card, castingValue: castingValue(card, supportColors) } : card;
   const curvePool = draftLane.status !== 'open' && draftLane.colors?.length >= 2
@@ -1433,17 +1455,37 @@ function scoreDraftPack({
     ]) ?? 0;
     const dataScore = rawPower === null ? null : 50 + (rawPower - 50) * (0.84 + confidence * 0.16);
     const rarity = lands?.rarity ?? tapped?.rarity ?? card.rarity;
-    // A strong gold card can complete a supported clan before the third
-    // color is in the pool. This never expands a user's lock.
-    const extension = tdm && draftLane.mode === 'auto' && supportColors?.length === 2
-      && dataScore >= 65 && manaProfile(card).fixedColors.length === 3
-      && supportedClans([...choices, card], manaProfile).find(c =>
-        supportColors.every(color => c.colors.includes(color)) && cardPlayableInLane(card, c.colors).playable);
+    // Evaluate a castable third-color option once, before stacking the
+    // usual off-lane and new-color penalties. Never expand a manual lock.
+    const p = manaProfile(card);
+    const missing = automaticBase ? p.fixedColors.filter(c => !supportColors.includes(c)) : [];
+    const extension = automaticBase?.length === 2 && missing.length === 1 && p.fixedPips[missing[0]] === 1
+      && dataScore >= 55 && supportedClans([...choices, card], manaProfile).find(c =>
+        supportColors.every(color => c.colors.includes(color)) && c.colors.includes(missing[0])
+        && cardPlayableInLane(card, c.colors).playable
+        && ((p.fixedColors.length === 3 && dataScore >= 65)
+          || (c.emerging && c.light === missing[0])));
+    const splash = automaticBase?.length === 3 && manaValue(card.manaCost) >= 4
+      && splashOption(card, supportColors, paths, manaProfile);
+    const pivot = earlyBase && p.fixedColors.length === 3 && missing.length === 3;
     const laneFit = extension
       ? { classification: 'on-lane', score: 0, tier: 0, playable: true, splashable: false, bombOverride: false,
-          detail: extension.name + ' option · ' + extension.fixing + ' fixing cards' }
+          detail: extension.name + ' option · ' + (extension.emerging && extension.light === missing[0]
+            ? missing[0] + ' via ' + extension.access.lands + ' matching land' + (extension.access.lands === 1 ? '' : 's')
+              + ' and ' + extension.access.filters + ' later fixer' + (extension.access.filters === 1 ? '' : 's')
+            : extension.fixing + ' fixing cards') }
       : evaluateDraftLaneFit(card, draftLane, dataScore, rarity);
-    const evaluatedFit = evaluateColorFit(card, extension ? { ...colorContext, acceptedColors: extension.colors } : colorContext);
+    if (splash && laneFit.classification === 'off-lane') {
+      Object.assign(laneFit, { classification: 'splash', score: -8, tier: 1, splashable: true,
+        detail: 'speculative ' + splash.color + ' · ' + splash.total + ' ways to find the color' });
+    }
+    if (pivot) Object.assign(laneFit, { score: -9, detail: 'three new colors · no overlap with ' + draftLane.label });
+    const evaluatedFit = evaluateColorFit(card, extension || splash ? { ...colorContext,
+      acceptedColors: extension ? extension.colors : [...supportColors, splash.color] } : colorContext);
+    if (extension || splash || pivot) evaluatedFit.score = 50;
+    if (tdm && p.isLandSource && supportColors && evaluatedFit.classification === 'hybrid-fit') {
+      evaluatedFit.reason = 'land produces ' + p.colors.filter(c => supportColors.includes(c)).join('/');
+    }
     const fit = laneFit.classification === 'partial-land'
       ? {
           ...evaluatedFit,
@@ -1500,13 +1542,19 @@ function scoreDraftPack({
     const creatureDelta = roleAdjustment(card, pool);
     const aggressionDelta = strategyRoles.aggression.score * (PHILOSOPHY.aggressionPriority / 100);
     const controlDelta = strategyRoles.control.score * (PHILOSOPHY.controlPriority / 100);
-    const clanLand = tdm && supportColors?.length === 3 && manaProfile(card).isLandSource
-      && manaFixingColors(card).filter(c => supportColors.includes(c)).length >= 2;
+    const clanLand = tdm && supportColors?.length === 3 && p.isLandSource
+      && p.colors.filter(c => supportColors.includes(c)).length >= 2;
     const dualCount = clanLand && pool.filter(c => manaProfile(c).isLandSource &&
       manaFixingColors(c).filter(color => supportColors.includes(color)).length >= 2).length;
+    const monument = tdm && monumentFit(card, supportColors);
+    const pairLand = automaticBase?.length === 2 && p.isLandSource && supportColors.every(c => p.colors.includes(c));
+    const splashTarget = laneFit.classification === 'partial-land' && splashTargets.find(t => p.colors.includes(t.color));
     const fixingDelta = fixingAdjustment(card, PHILOSOPHY.fixingPriority, laneFit)
+      + (monument?.score || 0) + (pairLand ? 3 : 0) + (splashTarget ? 5 : 0)
       + (clanLand ? Math.max(0, 5 - dualCount) : 0);
-    const fixingDetail = clanLand ? draftLane.label + ' fixing · ' + dualCount + ' matching lands in pool' : scryFilterLand(card) ? 'untapped scry 1 · pay one to filter' : 'mana fixing';
+    const fixingDetail = monument ? monument.detail : pairLand ? 'covers both ' + draftLane.label + ' colors'
+      : splashTarget ? 'also supplies ' + splashTarget.color + ' for a drafted splash option'
+      : clanLand ? draftLane.label + ' fixing · ' + dualCount + ' matching lands in pool' : scryFilterLand(card) ? 'untapped scry 1 · pay one to filter' : 'mana fixing';
     const rarityDelta = rarityAdjustment(rarity, PHILOSOPHY.rarityPriority, confidence);
     const archetypeDelta = archetype.available ? archetype.score * weight * (clamp(PHILOSOPHY.archetypePriority) / 100) : 0;
     const laneDelta = laneFit.score;
@@ -1561,7 +1609,7 @@ function scoreDraftPack({
       if (Math.abs(impactDelta) >= 0.6 || drawEffect.score !== impact.score) reasons.push(`${signed(impactDelta)} ${drawEffect.detail}`);
       if (Math.abs(aggressionDelta) >= 0.6 && strategyRoles.aggression.detail) reasons.push(`${signed(aggressionDelta)} Contextual: ${strategyRoles.aggression.detail}`);
       if (Math.abs(controlDelta) >= 0.6 && strategyRoles.control.detail) reasons.push(`${signed(controlDelta)} Contextual: ${strategyRoles.control.detail}`);
-      if (Math.abs(fixingDelta) >= 0.6) reasons.push(clanLand || scryFilterLand(card)
+      if (Math.abs(fixingDelta) >= 0.6) reasons.push(clanLand || pairLand || monument || splashTarget || scryFilterLand(card)
         ? `${signed(fixingDelta)} ${fixingDetail}` : `${signed(fixingDelta)} Contextual: flexible mana fixing`);
       if (Math.abs(rarityDelta) >= 0.6) reasons.push(`${signed(rarityDelta)} Contextual: rarity ceiling prior`);
     }

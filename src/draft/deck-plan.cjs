@@ -76,7 +76,8 @@ function planRoles(card, setCode, payable) {
 // One entry per physical card. An Adventure contributes an optional cast,
 // never an extra spell slot, and a payoff cannot provide its own support.
 function planCounts(cards) {
-  const counts = { dragonSource: 0, omen: 0, forecaster: 0, tutorTarget: 0, globe: 0, noncreature: 0, noncreaturePayoff: 0, spell: 0, adventure: 0, playableAdventure: 0, spellPayoff: 0, bigSpellPayoff: 0, bigSpell: 0, earlyAttacker: 0,
+  const counts = { bite: 0, touch: 0, biteBody: 0, graveFuel: 0, gravePayoff: 0,
+    dragonSource: 0, omen: 0, forecaster: 0, tutorTarget: 0, globe: 0, noncreature: 0, noncreaturePayoff: 0, spell: 0, adventure: 0, playableAdventure: 0, spellPayoff: 0, bigSpellPayoff: 0, bigSpell: 0, earlyAttacker: 0,
     artifactBody: 0, artifactPayoff: 0, fourPlus: 0,
     outlet: 0, temporaryTheft: 0, celebration: 0, multiplePermanents: 0,
     cheapAttacker: 0, creatureToken: 0, ratMaker: 0, teamAttack: 0, teamTrick: 0, pressurePayoff: 0 };
@@ -131,7 +132,19 @@ function celebrationFit(roles, counts) {
   return null;
 }
 
-function describePlan(counts) {
+function describePlan(counts, cards = []) {
+  const tactics = [];
+  if (counts.bite >= 2 && counts.touch >= 2) {
+    tactics.push(counts.touch + ' deathtouch creatures pair with ' + counts.bite + ' damage spells');
+  }
+  if (counts.graveFuel >= 3 && (counts.gravePayoff >= 2 || (tactics.length && counts.gravePayoff))) {
+    const payoff = counts.gravePayoff === 1 && cards.find(c => c.roles.gravePayoff);
+    tactics.push(counts.graveFuel + ' cards fill the graveyard for ' + (payoff ? payoff.name : counts.gravePayoff + ' payoffs'));
+  }
+  if (tactics.length) {
+    if (counts.dragonSource >= 3) tactics.push('Dragons for the late game');
+    return tactics.join(' · ');
+  }
   if (counts.dragonSource >= 4 && (counts.globe || counts.omen)) {
     return ['Dragons · ' + counts.dragonSource + ' sources', counts.omen && counts.omen + ' castable Omen faces',
       counts.forecaster && counts.tutorTarget && counts.tutorTarget + ' Forecaster targets'].filter(Boolean).join(' · ');
@@ -164,6 +177,15 @@ function planFit(card, counts, pressure = false) {
   if (pressure) {
     const fit = pressureFit(card, counts);
     if (fit) add(fit.score, fit.detail);
+  }
+  // Creature-dependent removal competes for slots with the bodies it
+  // needs. Re-evaluate this balance after every proposed cut.
+  if (r.bite && counts.bite >= 2) {
+    const short = Math.min(5, 10 + counts.bite - counts.biteBody);
+    if (short > 0) add(-short, counts.biteBody + ' creatures with power for ' + (counts.bite + 1) + ' damage spells');
+  }
+  if (r.biteBody && counts.bite >= 2 && counts.biteBody < 13) {
+    add(1, 'can deal damage through ' + counts.bite + ' spells');
   }
   if (r.costlyDraw && counts.fourPlus >= 10) {
     add(-Math.min(8, 2 * (counts.fourPlus - 9)), counts.fourPlus + ' other spells at four mana or more');
