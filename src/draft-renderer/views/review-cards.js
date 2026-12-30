@@ -24,7 +24,7 @@ function reviewCardMatcher(review, reviews = []) {
       for (const card of pile || []) add(card.name);
     }
     collect([game.openingHand, game.cardsSeen, game.drawnCards, game.cardsPlayed, game.stranded,
-      game.links, game.combatChoices, game.defenses, game.finalCombat, game.damageEvents,
+      game.links, game.gameTrajectory, game.combatChoices, game.defenses, game.finalCombat, game.damageEvents,
       game.postGame?.contributions, game.postGame?.drawQuality?.cards, game.postGame?.buildDeviation]);
     for (const link of game.links || []) {
       if (link.kind === 'auraReturn' && link.target?.name) add(link.target.name, link.target.name.split(',')[0]);

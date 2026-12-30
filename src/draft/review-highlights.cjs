@@ -1,5 +1,6 @@
 'use strict';
 
+const { counterSupport } = require('./review-tactics.cjs');
 const { exchanges } = require('./review-board.cjs');
 
 const { tappedFinish, largestHit, combatBlocks, lateRecovery, opponentPlays } = require('./review-sequences.cjs');
@@ -224,9 +225,12 @@ function supportingPlays(links, damage, seat, add) {
     }
     if (kind === 'assistedDamage') {
       const hits = laterCombat(link, link.stateId);
-      add(turn, 'As ' + source.name + ' resolved, ' + target.name + ' dealt ' + link.amount + ' damage to '
+      const counter = counterSupport(links, link);
+      const prefix = counter ? counter.source.name + ' put a +1/+1 counter on ' + target.name + '. ' : '';
+      const moment = add(turn, prefix + 'As ' + source.name + ' resolved, ' + target.name + ' dealt ' + link.amount + ' damage to '
         + link.victim.name + ', which died.' + (hits.length ? ' ' + target.name + ' then dealt ' + total(hits)
           + ' combat damage to your opponent.' : ''));
+      if (counter) moment.supportCounter = true;
     }
     if (kind === 'landBoost') {
       const key = [turn, source.instanceId, target.instanceId].join('/');

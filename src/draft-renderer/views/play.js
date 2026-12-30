@@ -317,10 +317,11 @@ function renderReview() {
   const groups = [...grouped.values()];
   const swing = groups.findIndex(lines => lines.some(line => line.incomingDamage >= 8));
   const exchange = groups.findIndex(lines => lines.some(line => line.exchange));
-  const option = groups.findIndex(lines => lines.some(line => line.alternative));
   rows.forEach((row, i) => {
-    if (!more.hidden && i < rows.length - 4 && i !== option && i !== swing && i !== exchange) row.classList.add('review-extra-play');
+    const featured = groups[i].some(line => line.alternative || line.supportCounter);
+    if (i < rows.length - 4 && !featured && i !== swing && i !== exchange && rows.length > 6) row.classList.add('review-extra-play');
   });
+  more.hidden = !rows.some(row => row.classList.contains('review-extra-play'));
   byId('review-moment-list').replaceChildren(...rows);
   const variance = analysis.variance || {};
   const varianceLevel = String(variance.level || 'LOW').toLowerCase();
@@ -363,9 +364,11 @@ function renderReview() {
       setText('review-build-title', 'Matches the modeled build');
       setText('review-build-summary', `The registered 40 is exactly the modeled ${deviation.modeledName} build.`);
     } else {
-      const changeCount = deviation.added.length + deviation.cut.length + deviation.basics.length;
+      const changeCount = deviation.added.reduce((n, c) => n + c.quantity, 0)
+        + deviation.basics.reduce((n, c) => n + Math.max(0, c.delta), 0);
       setText('review-build-title', 'Differs from the modeled build');
-      setText('review-build-summary', `You made ${changeCount} change${changeCount === 1 ? '' : 's'} to the modeled ${deviation.modeledName} build before playing this game.`);
+      setText('review-build-summary', changeCount + ' replacement' + (changeCount === 1 ? '' : 's')
+        + ' compared with the ' + (deviation.recovered ? 'closest replayed ' : 'modeled ') + deviation.modeledName + ' build, including lands.');
       for (const entry of deviation.added) diff.append(element('span', 'build-diff-chip added', `+${entry.quantity > 1 ? `${entry.quantity}× ` : ''}${entry.name}`));
       for (const entry of deviation.cut) diff.append(element('span', 'build-diff-chip cut', `−${entry.quantity > 1 ? `${entry.quantity}× ` : ''}${entry.name}`));
       for (const entry of deviation.basics) diff.append(element('span', 'build-diff-chip basics', `${entry.delta > 0 ? '+' : ''}${entry.delta} ${entry.name}`));

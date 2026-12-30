@@ -11,7 +11,8 @@ const { isManaFilter } = require('../core/review-utility.cjs');
 const COLORS = ['W', 'U', 'B', 'R', 'G'];
 const COLOR_NAMES = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' };
 const ANALYSIS_VERSION = 5;
-const CAPTURE_VERSION = 19;
+const CAPTURE_VERSION = 20;
+const { boardBodies, opponentSwing, biteWindow, defenseWindow, tacticalOptions, counterSupport } = require('./review-tactics.cjs');
 const { opposingImpact, exchanges, landOptions, nextAttack } = require('./review-board.cjs');
 const { omenFor } = require('./dragonstorm.cjs');
 
@@ -97,6 +98,13 @@ function matchPayment(card, sources, lands, treasures = 0) {
   return { missing, cost: manaValue(card.manaCost) - discounts };
 }
 
+// Count only direct, unconditional sources in a hypothetical line.
+function canPayNow(spell, permanents) {
+  const sources = permanents.filter(c => !c.tapped && (rockColors(c).length || (isLand(c) && !isManaFilter(c) &&
+    (BASIC_LAND_NAMES.has(c.name) || /(?:^|\n)\{T\}: Add \{[WUBRG]\}[^.]*\.(?:\n|$)/.test(c.rulesText)))));
+  return !castingProblem(spell, sources, {});
+}
+
 function missingPips(card, sources, lands, treasures) {
   return matchPayment(card, sources, lands, treasures).missing;
 }
@@ -149,19 +157,46 @@ function registeredBuild(main, builds, selectedId) {
     return out;
   };
   const actual = counts(main);
-  const matches = builds.filter(b => {
-    if (!b.available) return false;
-    const recipe = counts([...b.mainDeck, ...b.lands]);
-    return actual.size === recipe.size && [...actual].every(([name, n]) => name && recipe.get(name) === n);
-  });
-  return matches.length === 1 ? matches[0] : null;
+  if ([...actual].some(([name, n]) => !name || /^Arena card \d+$/.test(name) || !Number.isInteger(n) || n < 1)) return null;
+  const matches = [];
+  for (const build of builds) {
+    if (!build.available) continue;
+    const recipe = counts([...build.mainDeck, ...build.lands]);
+    if ([...recipe.values()].reduce((n, copies) => n + copies, 0) !== 40) continue;
+    let shared = 0;
+    for (const [name, copies] of actual) shared += Math.min(copies, recipe.get(name) || 0);
+    if (shared >= 37) matches.push({ build, shared });
+  }
+  matches.sort((a, b) => b.shared - a.shared);
+  // Never let the order of the suggestion tabs resolve a tie.
+  return matches.length && matches[0].shared !== matches[1]?.shared ? matches[0].build : null;
 }
 
-// Older sessions sometimes captured the first suggestion after a restart.
-// Only recover a model from a prior exact match in this very same course.
+function modelSnapshot(build) {
+  if (!build) return null;
+  const cards = {};
+  for (const c of [...build.mainDeck, ...build.lands]) cards[c.name] = (cards[c.name] || 0) + Number(c.quantity || 1);
+  return { id: build.id, name: build.name, label: build.label, score: build.score, cards };
+}
+
 // Keep the registered cards, source data and timestamps of the replay.
-function replayDeck(review, history) {
+function replayDeck(review, history, sameCourseBuilds = []) {
   const deck = review.deck;
+  // Repair an automatic first-tab fallback only within the same course.
+  // Keep a valid near match even if a newer recipe scores higher.
+  if (review.draftId && !deck?.explicitSelection && deck?.source === 'Arena course deck' && deck.total === 40 &&
+      sameCourseBuilds.length && deck.modeledBuild?.cards && Array.isArray(deck.cards) && Array.isArray(deck.lands)) {
+    const main = [...deck.cards, ...deck.lands];
+    const match = registeredBuild(main, sameCourseBuilds, null);
+    const old = buildDeviationAnalysis(deck);
+    const changes = old.added.reduce((n, c) => n + c.quantity, 0)
+      + old.basics.reduce((n, c) => n + Math.max(0, c.delta), 0);
+    if (match && match.id !== deck.modeledBuild.id && changes > 3) {
+      return { ...deck, buildId: match.id, name: match.name,
+        modeledBuild: { ...modelSnapshot(match), recovered: true },
+        mana: { ...deck.mana, targets: clone(match.mana?.targets || {}) } };
+    }
+  }
   if (!review.draftId || deck?.total !== 40 || !buildDeviationAnalysis(deck)?.differs
       || deck.explicitSelection || review.captureVersion >= 8) return deck;
   const prior = history.filter(r => r.draftId === review.draftId && r.id !== review.id &&
@@ -681,6 +716,11 @@ function contributionAnalysis(review, variance) {
     row.details.add(detail);
     support.set(source.name, row);
   };
+  for (const hit of links) {
+    const counter = counterSupport(links, hit);
+    if (!counter) continue;
+    credit(counter.source, 'SUPPORT', '+1/+1 on ' + hit.target.name + ' · ' + hit.amount + ' damage matched ' + hit.victim.name + '’s toughness');
+  }
   for (const play of combined) credit(play.source, 'EXCHANGE', play.detail);
   const blockers = new Map();
   for (const block of links.filter(l => l.kind === 'block')) {
@@ -756,12 +796,12 @@ function contributionAnalysis(review, variance) {
     }
   }
   // Preserve the damage leaders, with room for one additional card that
-  // contributed in multiple ways without dealing player damage.
+  // provided an exact damage bonus or multiple support effects.
   for (const { name, label, details } of support.values()) {
     const detail = [...details].join(' · ');
     const existing = mvp.find(row => row.name === name);
     if (existing) existing.detail += ' · ' + detail;
-    else if (mvp.length < 3 || (mvp.length === 3 && details.size >= 2)) {
+    else if (mvp.length < 3 || (mvp.length === 3 && (details.size >= 2 || label === 'SUPPORT'))) {
       const damageRow = damage.find(row => row.name === name);
       mvp.push({ name, label: details.size > 1 ? 'SUPPORT' : label, detail: damageRow ? damageRow.detail + ' · ' + detail : detail });
     }
@@ -874,7 +914,8 @@ function turningPointAnalysis(review) {
   if (risk) return risk;
   const projected = nextAttack(review, inferredLocalSeatId(review));
   if (projected) return projected;
-  if (!choices.length || !damageEvents.length) return unavailable('No complete attacker-choice and lethal-damage pair was recorded.');
+  const swing = !limitedResult(review) && opponentSwing(review, inferredLocalSeatId(review));
+  if (!choices.length || !damageEvents.length) return swing || unavailable('No complete attacker-choice and lethal-damage pair was recorded.');
 
   const trajectory = review.gameTrajectory || [];
   const localSeatId = Number(choices[0]?.localSeatId || 0);
@@ -943,7 +984,7 @@ function turningPointAnalysis(review) {
     };
   }
 
-  return unavailable('No combat sequence crossed every conservative tactical threshold.');
+  return swing || unavailable('No combat sequence crossed every conservative tactical threshold.');
 }
 
 function dominanceAnalysis(review) {
@@ -1345,7 +1386,7 @@ function verdictAnalysis(review, { variance, drawQuality, contributions, gameSha
     const { label, title, summary, action } = turningPoint;
     return { tone: 'positive', label, title, summary, action };
   }
-  if (['attack-risk', 'next-attack'].includes(turningPoint.kind)) {
+  if (['attack-risk', 'next-attack', 'opponent-swing'].includes(turningPoint.kind)) {
     const { label, title, summary, action } = turningPoint;
     return { tone: 'caution', label, title, summary, action };
   }
@@ -1609,7 +1650,8 @@ function reviewSeriesAnalysis(review, relatedReviews, seventeenLands) {
     varianceLosses: entries.filter((entry) => !entry.review.won && entry.variance.you.level !== 'LOW').length,
     exceptionalWins: entries.filter((entry) => entry.review.won && ['near-ceiling', 'exceptional'].includes(entry.drawQuality.tier)).length,
     opponentVarianceWins: entries.filter((entry) => entry.review.won && entry.variance.opponent.level === 'HIGH').length,
-    tacticalLosses: entries.filter((entry) => !entry.review.won && entry.turningPoint.detected).length,
+    tacticalLosses: entries.filter((entry) => !entry.review.won && entry.turningPoint.detected &&
+      entry.turningPoint.kind !== 'opponent-swing').length,
     strongDrawLosses: entries.filter((entry) => !entry.review.won && !entry.turningPoint.detected &&
       !entry.variance.you.colorShortage && ['near-ceiling', 'exceptional', 'strong'].includes(entry.drawQuality.tier)).length,
     drawTiers: entries.reduce((counts, entry) => ({ ...counts, [entry.drawQuality.tier]: (counts[entry.drawQuality.tier] || 0) + 1 }), {}),
@@ -1657,7 +1699,7 @@ function buildDeviationAnalysis(deck) {
     }
   }
   const differs = added.length > 0 || cut.length > 0 || basics.length > 0;
-  return { comparable: true, differs, modeledName: modeled.name, modeledScore: modeled.score ?? null, added, cut, basics };
+  return { comparable: true, differs, ...(modeled.recovered && { recovered: true }), modeledName: modeled.name, modeledScore: modeled.score ?? null, added, cut, basics };
 }
 
 function deviationPhrase(deviation) {
@@ -1673,14 +1715,12 @@ function applyDeviationToVerdict(verdict, review, deviation, contributions) {
   const next = { ...verdict, deviation: { ...deviation, phrase: deviationPhrase(deviation) } };
   if (review.won !== false || limitedResult(review) || ['COLOR SHORTAGE', 'ATTACK RISK', 'LETHAL ON BOARD'].includes(verdict.label)) return next;
   const addedNames = new Set(deviation.added.map((entry) => entry.name));
-  const lvp = contributions?.lvp?.[0] || null;
+  const lvp = contributions?.lvp?.find(c => addedNames.has(c.name)) || null;
   const restore = deviation.cut[0]?.name || null;
-  if (lvp && addedNames.has(lvp.name)) {
+  if (lvp) {
     // The clearest negative evidence points at a card the player added over the model.
-    next.action = `Try one game with ${lvp.name} out${restore ? ` and ${restore} back in` : ''} — that returns you toward the modeled ${deviation.modeledName} build.`;
+    next.action = `One option is to test ${lvp.name} out${restore ? ` and ${restore} back in` : ''} for one game, closer to the modeled ${deviation.modeledName} build.`;
     next.summary = `${next.summary} ${lvp.name} was also one of your changes to the modeled build.`;
-  } else if (deviation.added[0] && restore) {
-    next.action = `${next.action} If you want a reversible test, restore ${restore} for ${deviation.added[0].name} to move back toward the modeled ${deviation.modeledName} build — one loss alone is not evidence against your changes.`;
   }
   return next;
 }
@@ -2005,7 +2045,7 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
     action: gameShape.tier === 'recovery' ? gameShape.detail : 'The second damage step requires the creature to survive the first.'
   } : verdictAnalysis(review, { variance, drawQuality, contributions, gameShape });
   const useSeries = !lesson && !limitedResult(review) && !variance.you.colorShortage &&
-    !['attack-risk', 'next-attack', 'sweep'].includes(turningPoint.kind) && series?.verdict;
+    !['attack-risk', 'next-attack', 'sweep', 'opponent-swing'].includes(turningPoint.kind) && series?.verdict;
   const baseVerdict = useSeries ? { ...series.verdict } : {
     ...gameVerdict,
     scope: 'game'
@@ -2016,6 +2056,10 @@ function analyzePostGameReview(review, { seventeenLands = [], relatedReviews = [
   const verdict = applyDeviationToVerdict(limitedResult(review) ? baseVerdict :
     celebrateBlowout(review, dominance, baseVerdict, series), review, buildDeviation, contributions);
   const highlights = reviewHighlights(review, inferredLocalSeatId(review), turningPoint, defense);
+  if (!limitedResult(review)) {
+    highlights.push(...tacticalOptions(review, inferredLocalSeatId(review)));
+    highlights.sort((a, b) => a.turn - b.turn);
+  }
   // A finished event has no next game. Individual replays retain their
   // specific evidence while the final review carries the event recap.
   if ((event?.eliminated || event?.trophy) && event.format !== 'pick-two' && !timeout(review)) {
@@ -2329,11 +2373,14 @@ class GameReviewTracker extends EventEmitter {
           lands: cards.filter(isLand).length,
           nonlands: cards.filter((card) => !isLand(card)).length,
           creatures: creatures.length,
+          bodies: boardBodies(creatures),
           power: creatures.reduce((total, card) => total + Math.max(0, Number(card.power || 0)), 0)
         };
       };
       const opponent = boardSnapshot(opponentSeatId);
+      const bite = biteWindow(state, canPayNow) || record.gameTimeline.get(gameTurn)?.bite;
       record.gameTimeline.set(gameTurn, {
+        ...(bite && { bite }),
         gameTurn,
         activeSeatId: Number(state.turn?.activeSeatId || 0) || null,
         you: boardSnapshot(state.localSeatId),
@@ -2355,8 +2402,12 @@ class GameReviewTracker extends EventEmitter {
       record.gameStarted = true;
     }
     for (const link of state.reviewEvents || []) {
-      if (link.kind === 'unblocked') record.defenses.set(link.stateId, link);
-      else if (link.kind === 'handEntry') record.handEntries.set(link.id, link);
+      if (link.kind === 'unblocked') {
+        const { blockWindow, ...defense } = link;
+        const option = defenseWindow(blockWindow, canPayNow);
+        if (option) defense.option = option;
+        record.defenses.set(link.stateId, defense);
+      } else if (link.kind === 'handEntry') record.handEntries.set(link.id, link);
       else if (link.kind === 'landEntry') record.landEntries.set(link.id, link);
       else if (link.kind === 'land') record.landTurns.add(link.turn);
       else {
@@ -2736,6 +2787,7 @@ module.exports = {
   castableByManaBase,
   clampManualRecord,
   castingProblem,
+  canPayNow,
   deckFingerprint,
   dominanceAnalysis,
   draftDeckMatchDecision,
@@ -2749,6 +2801,7 @@ module.exports = {
   reviewEventGroups,
   reviewDeckIdentity,
   registeredBuild,
+  modelSnapshot,
   replayDeck,
   reviewSeriesAnalysis,
   reviewVersionKey,

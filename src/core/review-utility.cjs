@@ -46,6 +46,15 @@ class UtilityEvidence {
           }
         }
       }
+      if (has(a, 'CounterAdded') && ours(source) && number(a, 'counter_type') === 1 &&
+          number(a, 'transaction_amount') === 1 && a.affectedIds?.length === 1 &&
+          /each Dragon you control enters with an additional \+1\/\+1 counter/i.test(source.rulesText)) {
+        const dragon = card(id);
+        if (ours(dragon) && creature(dragon) && /\bDragon\b/.test(dragon.typeLine) &&
+            zone(dragon.zoneId) === 'ZoneType_Battlefield' && !before(id)) {
+          record('entryCounter', source, dragon, { power: dragon.power });
+        }
+      }
       if (has(a, 'ManaPaid') && ours(source) && number(a, 'id') != null) {
         const spell = card(id);
         if (isManaFilter(source) && /\bLand\b/.test(source.typeLine)) {

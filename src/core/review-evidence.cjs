@@ -53,6 +53,19 @@ class ReviewEvidence {
     this.defense = {
       turn: state.turn.number, stateId, life: state.players.find(p => p.seatId === seat)?.life,
       attackers: attackers.map(compact), blockers: blockers.map(compact), hand,
+      // Preserve actual pairings and untapped sources at the prompt.
+      // By damage time, legal assignments can no longer be reconstructed.
+      ...(state.stack?.length === 0 && {
+        blockWindow: {
+          instants: state.hand.filter(c => c.ownerSeatId === seat && named(c) && /\bInstant\b/.test(c.typeLine))
+            .map(c => ({ name: c.name, manaCost: c.manaCost, rulesText: c.rulesText })),
+          attackers: attackers.map(c => ({ ...compact(c), typeLine: c.typeLine, power: c.power, toughness: c.toughness,
+            rulesText: c.effectiveRulesText || c.rulesText })),
+          blockers: blockers.map(c => ({ ...compact(c), legal: options.find(o => o.blockerInstanceId === c.instanceId)?.attackerInstanceIds || [] })),
+          sources: ours.filter(c => /\b(?:Artifact|Land)\b/.test(c.typeLine) && !creature(c))
+            .map(c => ({ name: c.name, typeLine: c.typeLine, rulesText: c.effectiveRulesText || c.rulesText }))
+        }
+      }),
       lands: ours.filter(c => /\bLand\b/.test(c.typeLine)).map(c => ({ name: c.name, typeLine: c.typeLine, rulesText: c.rulesText })),
       treasures: ours.filter(c => /\bTreasure\b/.test(c.typeLine) && !creature(c)).map(compact)
     };
@@ -318,7 +331,7 @@ class ReviewEvidence {
         this.pendingDamage.delete(id);
       } else if (annotations.some(a => has(a, 'ResolutionComplete') && Number(a.affectorId) === id)) {
         if (deaths.has(hit.victim.instanceId)) {
-          record('assistedDamage', hit.spell, hit.dealer, { victim: hit.victim, amount: hit.amount });
+          record('assistedDamage', hit.spell, hit.dealer, { victim: hit.victim, amount: hit.amount, toughness: hit.toughness });
         }
         this.pendingDamage.delete(id);
       }
@@ -425,7 +438,8 @@ class ReviewEvidence {
           if (targetedDealer && dealer.controllerSeatId === seat && victim.controllerSeatId === 3 - seat &&
               own(resolving) && annotations.some(x => has(x, 'MultistepEffectStarted')) &&
               !annotations.some(x => has(x, 'ResolutionComplete') && Number(x.affectorId) === resolving)) {
-            this.pendingDamage.set(resolving, { turn, spell: own(resolving), dealer: compact(dealer), victim: compact(victim), amount });
+            this.pendingDamage.set(resolving, { turn, spell: own(resolving), dealer: compact(dealer), victim: compact(victim), amount,
+              toughness: victim.toughness });
           }
           continue;
         }
@@ -436,7 +450,7 @@ class ReviewEvidence {
             dealer: from === resolving ? null : compact(dealer) });
         }
         if (victim.controllerSeatId === 3 - seat && targetedDealer && dealer.controllerSeatId === seat) {
-          record('assistedDamage', own(resolving), dealer, { victim: compact(victim), amount });
+          record('assistedDamage', own(resolving), dealer, { victim: compact(victim), amount, toughness: victim.toughness });
         }
       }
       if (has(a, 'PowerToughnessModCreated') && a.affectedIds?.length === 1) {

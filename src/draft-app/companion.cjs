@@ -27,6 +27,7 @@ const {
   replaceRebuiltReviewInPlace,
   reviewDeckIdentity,
   registeredBuild,
+  modelSnapshot,
   replayDeck,
   reviewEventGroups
 } = require('../draft/game-review.cjs');
@@ -310,10 +311,10 @@ function createDraftCompanion({
   function reviewDeckSnapshot() {
     const builds = currentDeckBuilds().filter((entry) => entry.available);
     const arenaMain = draftState.arenaDeck?.mainDeck || [];
-    const build = registeredBuild(arenaMain, builds, explicitBuildId()) || builds[0] || null;
     const arenaSideboard = draftState.arenaDeck?.sideboard || [];
     const arenaTotal = arenaMain.reduce((total, card) => total + Number(card.quantity || 1), 0);
     const exact = arenaTotal >= 35;
+    const build = registeredBuild(arenaMain, builds, explicitBuildId()) || (!exact && builds[0]) || null;
     const main = exact
       ? arenaMain
       : [...(build?.mainDeck || []), ...(build?.lands || [])];
@@ -332,10 +333,6 @@ function createDraftCompanion({
     for (const land of lands) {
       for (const color of land.colors || []) sources[color] += Number(land.quantity || 1);
     }
-    const modeledCards = {};
-    for (const card of [...(build?.mainDeck || []), ...(build?.lands || [])]) {
-      modeledCards[card.name] = (modeledCards[card.name] || 0) + Number(card.quantity || 1);
-    }
     return {
       source: exact ? 'Arena course deck' : 'Selected Pick 42 recipe',
       buildId: identity.buildId,
@@ -351,7 +348,7 @@ function createDraftCompanion({
       },
       // Snapshot of the recommendation at review time, so the report can note how the
       // registered deck deviated from the modeled build.
-      modeledBuild: build ? { id: build.id, name: build.name, label: build.label, score: build.score, cards: modeledCards } : null
+      modeledBuild: modelSnapshot(build)
     };
   }
 
@@ -435,9 +432,10 @@ function createDraftCompanion({
     // Refresh the event in one pass so its recap doesn't mix old and new
     // mana counts. Never import an unrecorded match from the historical scan.
     const event = candidates.filter(r => r === latest || (latest.draftId && r.draftId === latest.draftId));
+    const sameCourseBuilds = latest.draftId && latest.draftId === draftState.draftId ? currentDeckBuilds() : [];
     const contexts = new Map(event.map(r => [r.id, {
       draftId: r.draftId, setCode: r.setCode, format: r.format,
-      deck: replayDeck(r, stored), sourceEvidence: r.sourceEvidence
+      deck: replayDeck(r, stored, sameCourseBuilds), sourceEvidence: r.sourceEvidence
     }]));
     const replayParser = new ArenaLogParser({ catalog, maxEvents: 240 });
     const replayTracker = new GameReviewTracker({ maxReviews: event.length });
