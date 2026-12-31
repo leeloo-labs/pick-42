@@ -1,5 +1,6 @@
 'use strict';
 
+const { trekRoles, trekPlan } = require('./star-trek.cjs');
 const { dragonRoles } = require('./dragonstorm.cjs');
 
 // Arena's front face often omits the Adventure. Reuse the bundled face data
@@ -50,7 +51,7 @@ function supportRoles(card, setCode, payable) {
   };
 }
 
-function planRoles(card, setCode, payable) {
+function planRoles(card, setCode, payable, colors) {
   const text = card.rulesText || '';
   const creature = /\bCreature\b/i.test(card.typeLine);
   const spell = !creature && /\b(?:Instant|Sorcery)\b/i.test(card.typeLine);
@@ -58,6 +59,7 @@ function planRoles(card, setCode, payable) {
   return {
     ...supportRoles(card, setCode, payable),
     ...dragonRoles(card, setCode, payable),
+    ...trekRoles(card, setCode, colors),
     spell,
     noncreature: !creature && !/\bLand\b/i.test(card.typeLine),
     noncreaturePayoff: /whenever you cast a noncreature spell|reveal a noncreature,? nonland card/i.test(text),
@@ -81,6 +83,10 @@ function planCounts(cards) {
     artifactBody: 0, artifactPayoff: 0, fourPlus: 0,
     outlet: 0, temporaryTheft: 0, celebration: 0, multiplePermanents: 0,
     cheapAttacker: 0, creatureToken: 0, ratMaker: 0, teamAttack: 0, teamTrick: 0, pressurePayoff: 0 };
+  if (cards.some(c => c.roles.trek)) {
+    Object.assign(counts, { beam: 0, reentry: 0, exitPayoff: 0, exitSource: 0, selfMill: 0,
+      landfall: 0, extraLand: 0, landReplay: 0, landSearch: 0, earlyBody: 0 });
+  }
   for (const { roles, quantity } of cards) {
     for (const key of Object.keys(counts)) if (roles[key]) counts[key] += Number(quantity) || 1;
   }
@@ -99,7 +105,7 @@ function supportsPressure(counts) {
 }
 
 function pressurePlan(counts) {
-  return supportsPressure(counts) && !supportsSpells(counts)
+  return supportsPressure(counts) && !trekPlan(counts) && !supportsSpells(counts)
     && !(counts.artifactBody >= 6 && counts.artifactPayoff >= 2)
     && !(counts.noncreaturePayoff >= 2 && counts.noncreature >= 7);
 }
@@ -133,6 +139,8 @@ function celebrationFit(roles, counts) {
 }
 
 function describePlan(counts, cards = []) {
+  const trek = trekPlan(counts);
+  if (trek) return trek;
   const tactics = [];
   if (counts.bite >= 2 && counts.touch >= 2) {
     tactics.push(counts.touch + ' deathtouch creatures pair with ' + counts.bite + ' damage spells');
@@ -174,6 +182,10 @@ function planFit(card, counts, pressure = false) {
   const r = card.roles;
   const reasons = [];
   const add = (score, detail) => reasons.push({ score, detail });
+  if (r.earlyBody && trekPlan(counts)) {
+    const bonus = Math.min(4, 20 / (counts.earlyBody + 1));
+    add(Math.round(bonus * 10) / 10, counts.earlyBody + ' other potential blockers at one or two mana');
+  }
   if (pressure) {
     const fit = pressureFit(card, counts);
     if (fit) add(fit.score, fit.detail);

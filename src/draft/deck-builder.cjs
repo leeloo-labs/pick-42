@@ -1,5 +1,6 @@
 'use strict';
 
+const { planetOption } = require('./star-trek.cjs');
 const { isDragonstorm, supportedClans, monumentFit, usableFilter } = require('./dragonstorm.cjs');
 
 const { buildArchetypeContext, trophyCopies, normalizeFormat } = require('./archetype-corpus.cjs');
@@ -133,7 +134,7 @@ function scorePoolCards({ cards, seventeenLands, untapped, archetype, setCode })
     const source = byIndex.get(poolIndex);
     const value = manaValue(card.manaCost);
     const cost = castingValue(card, archetype.colors);
-    const roles = { ...cardRoles(card), ...planRoles({ ...card, manaValue: value }, setCode, face => canPlay(face, archetype.colors)) };
+    const roles = { ...cardRoles(card), ...planRoles({ ...card, manaValue: value }, setCode, face => canPlay(face, archetype.colors), archetype.colors) };
     const modes = modeEvidence(card, roles, archetype.colors);
     const monument = isDragonstorm(setCode) && monumentFit(card, archetype.colors);
     if (monument) modes.push(monument);
@@ -311,7 +312,8 @@ function assembleSpells(scoredCards, archetype, context, target, strategy) {
     const support = planCounts(selected);
     const wide = pressurePlan(support);
     const reconsider = new Set(available.filter(c =>
-      ((support.bite >= 2 && c.roles.interaction) || c.roles.touch || c.roles.bite || c.roles.graveFuel || c.roles.gravePayoff
+      ((c.roles.trek && (c.roles.beam || c.roles.protection || c.roles.exitPayoff || c.roles.landEngine || c.roles.landReplay))
+        || (support.bite >= 2 && c.roles.interaction) || c.roles.touch || c.roles.bite || c.roles.graveFuel || c.roles.gravePayoff
         || c.roles.forecaster || c.roles.tutorTarget || c.roles.dragonSource || c.roles.omen || c.roles.artifactPayoff || c.roles.spellPayoff || c.roles.bigSpellPayoff || c.roles.graveyardDamage || c.roles.temporaryTheft
         || (wide && (c.roles.pressurePayoff || c.roles.creatureToken || (c.roles.cheapAttacker && support.cheapAttacker < 8))))
       && planFit(c, support, wide).score >= 0));
@@ -479,18 +481,16 @@ function isBasicFetchLand(card) {
   return isLand(card) && /search your library for a basic land/i.test(String(card.rulesText || ''));
 }
 
-// An untapped scry land can spend another mana to filter. It supplies
-// colorless by itself. Never count the filter or a Treasure as a direct
-// source. Allow one late double-pip target to be short by one only with
-// spare early Treasure makers, and leave that shortfall visible.
-function scryLandSlot(colors, basics, sources, targets, demanding, treasureMakers) {
+// Keep utility lands colorless. Allow a single late double-pip target to
+// be short by one with two ways to help, and leave the shortfall visible.
+function utilitySlot(colors, basics, sources, targets, demanding, backup) {
   if (colors.length > 2 || colors.some(c => sources[c] < targets[c])) return null;
   const candidates = colors.filter(c => basics[c] && sources[c] > 8)
     .sort((a, b) => sources[b] - targets[b] - (sources[a] - targets[a]) || sources[b] - sources[a]);
   for (const color of candidates) {
     if (colors.length > 1 && demanding.has(color)) continue;
     if (sources[color] > targets[color]) return color;
-    if (treasureMakers >= 2) return color;
+    if (backup >= 2) return color;
   }
   return null;
 }
@@ -554,9 +554,12 @@ function allocateLands(selected, draftedLands, archetype, landCount) {
   }
 
   const sources = Object.fromEntries(archetype.colors.map((color) => [color, basics[color] + nonbasicSources[color]]));
-  const utility = !archetype.splashColors.length && draftedLands.find(scryFilterLand);
-  const treasureMakers = selected.filter(card => card.roles?.treasure && card.manaValue <= 3).length;
-  const replace = utility && scryLandSlot(archetype.colors, basics, sources, targets, demand.demanding, treasureMakers);
+  const canUseUtility = !archetype.splashColors.length && archetype.colors.length <= 2;
+  const counts = canUseUtility && selected.some(c => c.roles?.trek) ? planCounts(selected) : null;
+  const planet = counts && planetOption(draftedLands, archetype.colors, counts);
+  const utility = planet?.card || (canUseUtility && draftedLands.find(scryFilterLand));
+  const backup = planet ? counts.landSearch : selected.filter(card => card.roles?.treasure && card.manaValue <= 3).length;
+  const replace = utility && utilitySlot(archetype.colors, basics, sources, targets, demand.demanding, backup);
   if (replace) {
     basics[replace]--;
     sources[replace]--;
@@ -567,16 +570,21 @@ function allocateLands(selected, draftedLands, archetype, landCount) {
     ...groupedCards(nonbasics.map(land => ({
       ...land, colors: effectiveColors(land), basic: false,
       ...(land === recovery ? { reasons: [targetsInDeck + ' Adventure cards to recover', 'Enters tapped · one color chosen on entry'] } : {}),
-      ...(land === utility ? { utility: 'Scry 1 · colorless', reasons: [
+      ...(land === utility && planet ? { utility: 'Colorless · Planet ability needs ' + planet.activation,
+        reasons: ['Sacrifice for a tapped Planet', ...planet.links,
+          ...(sources[replace] < targets[replace] ? [backup + ' cards can find basic lands for later costs'] : [])]
+      } : land === utility ? { utility: 'Scry 1 · colorless', reasons: [
         'Enters untapped · scry 1', 'Produces colorless · pay one mana to filter',
-        ...(sources[replace] < targets[replace] ? [treasureMakers + ' early Treasure makers can help with later costs'] : [])
+        ...(sources[replace] < targets[replace] ? [backup + ' early Treasure makers can help with later costs'] : [])
       ] } : {})
     })))
   ];
   const warnings = archetype.colors
     .filter((color) => sources[color] < targets[color])
     .map((color) => `${sources[color]} ${color} sources · target ${targets[color]}`);
-  return { lands, sources, targets, demand: demand.demand, warnings };
+  const utilityBackup = planet && replace && sources[replace] < targets[replace]
+    ? { color: replace, searches: backup } : null;
+  return { lands, sources, targets, demand: demand.demand, warnings, ...(utilityBackup && { utilityBackup }) };
 }
 
 // Late fixing can cover a narrow gap for single-pip spells. Require two
@@ -903,7 +911,7 @@ function orderByMana(builds, matchesLock = () => false) {
     total + Math.max(0, target - build.mana.sources[color]), 0);
   // Use the same half-point cost as balanceClanMana for backed gaps.
   // Keep the printed spell score and the actual land warning unchanged.
-  const backed = new Set(builds.filter(build => clanBackup(build,
+  const backed = new Set(builds.filter(build => build.mana.utilityBackup || clanBackup(build,
     build.colors.filter(c => build.mana.sources[c] < build.mana.targets[c]))));
   const deficit = b => backed.has(b) ? 0 : shortage(b);
   const adjusted = b => (b.score ?? 0) - (backed.has(b) ? 0.5 * shortage(b) : 0);
@@ -922,7 +930,7 @@ function orderByMana(builds, matchesLock = () => false) {
       ? (matchesLock(build) ? 'LOCKED LANE' : build.clan ? 'THREE-COLOR CLAN · MANA TARGETS MET' : 'MANA TARGETS MET')
       : short.length ? 'SHORT · ' + short.join(' · ') : build.label;
     const constructionNotes = backed.has(build) ? [...build.constructionNotes,
-      'Later fixing helps with ' + short.join(' and ') + '. The build order deducts ' + (0.5 * shortage(build)).toFixed(1)
+      (build.mana.utilityBackup ? build.mana.utilityBackup.searches + ' cards can find basic lands for ' : 'Later fixing helps with ') + short.join(' and ') + '. The build order deducts ' + (0.5 * shortage(build)).toFixed(1)
         + ' for early mana risk. The score compares spells.'] : build.constructionNotes;
     return { ...build, label, manaNote, constructionNotes };
   });

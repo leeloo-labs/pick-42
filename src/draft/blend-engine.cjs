@@ -1,5 +1,7 @@
 'use strict';
 
+const { planetActivation, trekSynergy } = require('./star-trek.cjs');
+
 const { isDragonstorm, supportedClans, dragonSynergy, powerRemoval, monumentFit, splashOption } = require('./dragonstorm.cjs');
 
 const { normalizeCardName } = require('./csv.cjs');
@@ -203,10 +205,11 @@ function draftProgressIndex(format, packNumber = 1, pickNumber = 1) {
 function cardPlayableInLane(card, colors) {
   const laneColors = new Set(colors || []);
   const profile = manaProfile(card);
+  const activation = profile.isLandSource && planetActivation(card);
   const fixedFit = profile.fixedColors.every((color) => laneColors.has(color));
   const hybridFit = profile.hybridGroups.every((group) => group.some((color) => laneColors.has(color)));
   return {
-    playable: !profile.colors.length || (fixedFit && hybridFit),
+    playable: activation ? laneColors.has(activation) : !profile.colors.length || (fixedFit && hybridFit),
     colorless: !profile.colors.length,
     profile
   };
@@ -475,6 +478,13 @@ function evaluateDraftLaneFit(card, lane, dataScore = null, rarity = null) {
   }
   const fit = cardPlayableInLane(card, lane.colors);
   const strength = clamp((lane.confidence || 0) / 100, 0.35, 1);
+  const activation = fit.profile.isLandSource && planetActivation(card);
+  if (activation) {
+    const penalty = lane.status === 'leaning' ? -5 : -18;
+    return { classification: fit.playable ? 'on-lane' : 'off-lane', score: fit.playable ? 0 : penalty,
+      tier: fit.playable || lane.status === 'leaning' ? 0 : 2, playable: fit.playable,
+      splashable: false, bombOverride: false, detail: 'colorless land · activation needs ' + activation };
+  }
   if (fit.colorless) {
     return { classification: 'colorless', score: 0, tier: 0, playable: true, splashable: false, bombOverride: false, detail: null };
   }
@@ -755,7 +765,7 @@ function artifactPayoff(card) {
 function withSupport(card, setCode, colors) {
   if (card.roles?.adventureText !== undefined) return card;
   const playable = colors || manaProfile(card).fixedColors;
-  const roles = planRoles({ ...card, manaValue: card.castingValue ?? manaValue(card.manaCost) }, setCode, face => (isDragonstorm(setCode) && !colors) || cardPlayableInLane(face, playable).playable);
+  const roles = planRoles({ ...card, manaValue: card.castingValue ?? manaValue(card.manaCost) }, setCode, face => (isDragonstorm(setCode) && !colors) || cardPlayableInLane(face, playable).playable, colors);
   return { ...card, roles: { ...roles, artifactBody: artifactBody(card), artifactPayoff: artifactPayoff(card) } };
 }
 
@@ -798,6 +808,7 @@ function analyzePoolSynergy(card, pool, { setCode, colors } = {}) {
   const cards = n => n + (n === 1 ? ' card' : ' cards');
   const r = card.roles;
   dragonSynergy(r, countRole, add);
+  trekSynergy(r, pool, countRole, add);
   if (r.needsOutlet) {
     const outlets = countRole(p => p.enchantmentOutlet);
     add(Math.min(2, 3 * outlets - 9), cards(outlets) + ' can put this enchantment in the graveyard');
@@ -1143,6 +1154,7 @@ function strategyRoleScores(card, interactionRole = analyzeCardRole(card)) {
 function manaFixingColors(card) {
   const text = String(card.rulesText || '');
   if (/\bLand\b/i.test(card.typeLine) && /\{1\},? \{T\}: Add one mana of any color/i.test(text)) return [];
+  if (planetActivation(card)) return [];
   if (/add one mana of any color/i.test(text)) return DRAFT_COLORS;
   const colors = [];
   for (const clause of text.match(/\bAdd\b[^.\n]*/gi) || []) {
@@ -1430,7 +1442,12 @@ function scoreDraftPack({
     ? { ...card, castingValue: castingValue(card, supportColors) } : card;
   const curvePool = draftLane.status !== 'open' && draftLane.colors?.length >= 2
     ? pool.filter(entry => cardPlayableInLane(entry, draftLane.colors).playable) : pool;
-  const support = curvePool.map(entry => withSupport(forCurve(entry), setCode, supportColors));
+  // A Planet can only be made after paying the activation. While the
+  // lane is open require evidence of that color before counting it.
+  const trek = String(setCode).toUpperCase() === 'TRK';
+  const activeColors = trek && (supportColors ? new Set(supportColors) : supportedColors(choices));
+  const support = curvePool.map(entry => withSupport(forCurve(entry), setCode, supportColors))
+    .filter(c => !trek || !c.roles.activation || activeColors.has(c.roles.activation));
   const profile = curveProfile(support);
   const plan = planCounts(support);
   const goWide = laneIsEstablished && pressurePlan(plan);
@@ -1496,7 +1513,9 @@ function scoreDraftPack({
         }
       : evaluatedFit;
     const candidate = withSupport(card, setCode, supportColors);
-    const synergy = analyzePoolSynergy(candidate, tdm && !laneFit.playable ? [] : support);
+    const unsupported = ((tdm || trek) && !laneFit.playable)
+      || (trek && candidate.roles.activation && !activeColors.has(candidate.roles.activation));
+    const synergy = analyzePoolSynergy(candidate, unsupported ? [] : support);
     const modes = laneFit.playable ? modeEvidence(card, candidate.roles, supportColors) : [];
     const modeDelta = modes.reduce((sum, m) => sum + m.score, 0);
     if (laneFit.playable && !synergy.hardMissing) {
@@ -1506,7 +1525,7 @@ function scoreDraftPack({
         synergy.reasons.push(celebration);
       }
     }
-    const baseFlexibility = flexibilityScore(card, fit, colorContext);
+    const baseFlexibility = candidate.roles.activation ? 50 : flexibilityScore(card, fit, colorContext);
     const flexibility = synergy.hardMissing ? Math.min(30, baseFlexibility) : baseFlexibility;
     const curve = curveScore(card, profile);
     const urgency = urgencyScore(lands, tapped);
@@ -1518,7 +1537,7 @@ function scoreDraftPack({
     const duplicate = duplicateAdjustment(card, pool, role);
     const poolPlan = excludedCardPlan(card, excludedNames, dataScore, synergy, role);
 
-    const colorScale = fit.score < 50 ? 0.42 : 0.16;
+    const colorScale = candidate.roles.activation ? 0 : fit.score < 50 ? 0.42 : 0.16;
     // A small tiebreaker for staying in a single color before a pair
     // exists. No cost for exploring a different color.
     const continuity = earlyColors?.size === 1 && !/\bLand\b/i.test(card.typeLine)
@@ -1580,6 +1599,9 @@ function scoreDraftPack({
     const poolReason = score !== null && poolPlan.previouslyExcluded && `${signed(poolPlanDelta)} pool choice: ${poolPlan.detail}`;
     const duplicateReason = score !== null && Math.abs(duplicateDelta) >= 0.6 && duplicate.detail && `${signed(duplicateDelta)} duplicate: ${duplicate.detail}`;
     if (extension) reasons.push(laneFit.detail);
+    if (score !== null && candidate.roles.activation && laneFit.playable) {
+      reasons.push('Colorless land · Planet ability needs ' + candidate.roles.activation);
+    }
     if (score !== null) reasons.push(...modes.map(m => (m.score ? signed(m.score) + ' ' : '') + m.detail));
     if (poolReason) reasons.push(poolReason);
     if (score !== null && impact.flag) reasons.push(`${impact.flag.detail} · ${rounded(impact.confidence * 100, 0)}% confidence`);
@@ -1729,7 +1751,8 @@ function pairFit(a, b, pool, laneMode, anchors, supportedColors) {
   const lane = DRAFT_COLOR_PAIRS.find(pair => playable(pair.colors));
   const colored = both.every(card => manaProfile(card).colors.length);
   let score = 0;
-  let reason = 'Flexible colors';
+  const activation = planetActivation(a) || planetActivation(b);
+  let reason = activation ? 'Planet ability needs ' + activation : 'Flexible colors';
   if (!lane) {
     score = -10;
     reason = 'Needs more than two colors';

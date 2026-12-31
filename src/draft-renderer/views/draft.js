@@ -403,7 +403,8 @@ function renderPairs(forced, ready) {
     const fit = pair.adjustment ? signed(pair.adjustment) + ' pair fit' : '';
     const note = element('small', '', [pair.reason, fit, ...new Set(cards.map(c => c.outlook))].filter(Boolean).join(' · '));
     note.title = 'Individual scores ' + cards.map(c => c.individual.toFixed(1)).join(' + ')
-      + ' · average change from taking both ' + pair.conditionalDelta + ' · pair fit ' + pair.adjustment;
+      + ' · average change from taking both ' + pair.conditionalDelta + ' · pair fit ' + pair.adjustment
+      + cards.filter(c => c.reason).map(c => '\n' + c.name + ' · ' + c.reason).join('');
     row.append(note);
     host.append(row);
     if (seen.size === 3) break;
